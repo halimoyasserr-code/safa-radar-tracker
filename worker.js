@@ -3,7 +3,7 @@
 // Secrets: RADAR_BOT_TOKEN, TRACKER_BOT_TOKEN, RADAR_WEBHOOK_SECRET,
 // TRACKER_WEBHOOK_SECRET. Bindings: CHANNEL_ID, DATA (KV).
 
-const VERSION = "proxy-0.17.10";
+const VERSION = "proxy-0.17.11";
 
 const CATEGORIES = [
   "📱 موبايلات", "💻 لابتوبات وكمبيوتر", "🎮 ألعاب وفيديو جيم", "📺 تلفزيونات وصوتيات",
@@ -484,14 +484,14 @@ async function runJobStep(env, io) {
     if (job.type === "scan") {
       const spec = job.specs[job.idx];
       if (!spec) {
-        await send("radar", job.chatId, { text: `انتهى الفحص — بعتنالك ${job.sentNow} عرض.\nفيه ${job.notSent || 0} عرض موثق ما اتبعتش لأنه اتعرض قبل كده أو اتفلتر وقت الإرسال.\nلسه فيه ${job.remaining || 0} منتج مرشح ما اتفحصش — فحص يدوي جديد ممكن يكمل ويطلع عروض أكتر.`, reply_markup: { inline_keyboard: [[btn("فحص مرة أخرى", "r:scan"), btn("لوحة تحكم الرادار", "r:panel")]] } });
+        await send("radar", job.chatId, { text: `انتهى الفحص — بعتنالك ${job.sentNow} عرض.\nفيه ${job.notSent || 0} عروض موثقة ما اتبعتتش لأنه اتعرض قبل كده أو اتفلتر وقت الإرسال.\nلسه فيه ${job.remaining || 0} منتج مرشح ما اتفحصش — فحص يدوي جديد ممكن يكمل ويطلع عروض أكتر.`, reply_markup: { inline_keyboard: [[btn("فحص مرة أخرى", "r:scan"), btn("لوحة تحكم الرادار", "r:panel")]] } });
         await finishJobUser(env, job, (u) => ({ sent: (u.sent || 0) + job.sentNow,
           lastScan: nowCairo(), lastScanAt: Date.now(), lastScanType: "manual", lastScanMatched: job.sentNow }));
         await io.clear();
         return { done: true };
       }
       if (job.stage === "discover") {
-        await jobProgress(job, `تم العثور على ${(job.entries || job.specs || []).length} منتجاً مرشحاً — جاري التحقق (${job.cursor || 0}/${(job.entries || job.specs || []).length}) عبر المتاجر المصرية...\n(قد تستغرق العملية حتى حوالي 10 دقيقة كحد أقصى — يمكنك إلغاء الفحص في أي وقت من الزر بالأسفل)`);
+        await jobProgress(job, `تم العثور على ${(job.entries || job.specs || []).length} منتج مرشح — جاري التحقق (${job.cursor || 0}/${(job.entries || job.specs || []).length}) عبر المتاجر المصرية...\n(قد تستغرق العملية حتى حوالي 10 دقيقة كحد أقصى — يمكنك إلغاء الفحص في أي وقت من الزر بالأسفل)`);
         const found = await discoverDeal(env, job.u, spec);
         if (found.status === "deal") {
           const { product, offers, excluded, asin } = found;
@@ -512,6 +512,7 @@ async function runJobStep(env, io) {
           job.idx++; job.stage = "discover";
           job.lockUntil = 0; await io.save(job); await io.schedule(); return { done: false };
         }
+        if (!job.retried) { job.retried = true; job.lockUntil = 0; await io.save(job); await io.schedule(); return { done: false }; }
         job.entries = await jobEntries(env, job.u);
         job.cursor = 0; job.prices = []; job.stage = "search";
         await jobProgress(job, `🔍 بفحص «${spec.term}»: خلصت 0 من ${job.entries.length} متجر...`);
@@ -1105,10 +1106,12 @@ function extractProduct(html, url) {
     express, prime, used, condition, inStock, outOfStock: outExplicit && !price, url, store: storeOf(url) };
 }
 
+const AR_SYN = {"باور":"power","بانك":"bank","انكر":"anker","أنكر":"anker","سماعات":"earbuds","سماعة":"headphones","موبايل":"phone","هاتف":"phone","شاحن":"charger","كابل":"cable","ساعة":"watch","لابتوب":"laptop","تلفزيون":"tv","ثلاجة":"refrigerator","غسالة":"washing","مكيف":"air","تكييف":"air","فيتامين":"vitamin","قهوة":"coffee","عطر":"perfume","حذاء":"shoes","كوتشي":"shoes"};
 function modelTokens(title) {
   const seen = new Set();
   const out = [];
-  for (const w of normCapacityText(title).replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/)) {
+  for (let w of normCapacityText(title).replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/)) {
+    w = AR_SYN[w] || w;
     if (!w || seen.has(w)) continue;
     if (STORE_WORDS.has(w)) continue;
     if (/^(with|and|for|the|new|جديد|اصلي|أصلي)$/.test(w)) continue;
@@ -1450,7 +1453,7 @@ async function recordPriceHistory(env, product) {
   if (!h) { try { h = JSON.parse(await stateGet(env, key) || await env.DATA.get(key, { cacheTtl: 30 })); } catch {} }
   const now = nowCairo();
   if (!h) h = { min: product.price, max: product.price, count: 0, firstAt: now, lastAt: now };
-  const prev = { ...h };
+  if (h.min < product.price * 0.4 || h.max > product.price * 2.5) { h.min = product.price; h.max = product.price; h.count = 0; }
   h.min = Math.min(h.min, product.price); h.max = Math.max(h.max, product.price);
   h.count++; h.lastAt = now;
   HIST_CACHE.set(key, { ...h });
@@ -1536,8 +1539,12 @@ function compassReport(product, offers, excluded = 0, history = null) {
   if (product.price) lines.push(`السعر في رابطك الآن: ${fmt(product.price)} ج.م`);
   if (product.oldPrice && product.oldPrice > product.price) lines.push(`السعر المشطوب في المتجر: ${fmt(product.oldPrice)} ج.م`);
   if (history && history.count >= 2) lines.push(`بوصلة السعر التاريخي: ${new Date().getFullYear()}: ${fmt(history.min)} – ${fmt(history.max)} ج.م`);
-  lines.push(`ترتيب جميع المتاجر المكتشفة (من الأرخص للأغلى):`);
-  for (const o of offers) lines.push(`${storeLink(o)}: ${fmt(o.price)} ج.م${o.submitted ? " (رابطك)" : ""}`);
+  if (offers.length === 1) {
+    lines.push(`متاح في متجر واحد: ${storeLink(offers[0])} — ${fmt(offers[0].price)} ج.م`);
+  } else {
+    lines.push(`ترتيب جميع المتاجر المكتشفة (من الأرخص للأغلى):`);
+    for (const o of offers) lines.push(`${storeLink(o)}: ${fmt(o.price)} ج.م${o.submitted ? " (رابطك)" : ""}`);
+  }
   const med = median(offers.map(o => o.price));
   if (med && offers.length >= 3) lines.push(`📊 وسيط السوق: ${fmt(Math.round(med))} ج.م`);
   if (excluded > 0) lines.push(`ℹ️ استبعدنا ${excluded} سعر غير مؤكد كان بعيد جدًا عن باقي الأسعار.`);
@@ -1579,7 +1586,7 @@ function dealHeadline(product, offers = []) {
   if (pct > 0 && !cheaperElsewhere) return `🎯 عرض حقيقي على ${store} (-${pct}%)!`;
   if (pct > 0) return `🏷️ خصم على ${store} (-${pct}%) — وفيه أرخص في المقارنة تحت`;
   if (product.price && !cheaperElsewhere && others.length) return `🎯 أرخص سعر لقيناه على ${store}`;
-  return `📦 ${store}`;
+  return `🎯 عرض حقيقي على ${store}`;
 }
 function dealCaption(product, offers = [], opts = {}) {
   const detailed = opts.detailed !== false;
@@ -2163,7 +2170,7 @@ async function radarScan(env, token, chatId, u, uid = null, opts = {}) {
     return send(token, chatId, { text: "🔍 لسه مخترتش أقسام ولا كلمات. افتح لوحة التحكم واختار قسم أو ضيف كلمة بحث، وبعدين افحص تاني." });
   }
   if (!opts.inline && env.STATE && uid) {
-    const progress = await send(token, chatId, { text: `تم العثور على ${specs.length} منتجاً مرشحاً — جاري التحقق (0/${specs.length}) عبر المتاجر المصرية...\n(قد تستغرق العملية حتى حوالي 10 دقيقة كحد أقصى — يمكنك إلغاء الفحص في أي وقت من الزر بالأسفل)`,
+    const progress = await send(token, chatId, { text: `تم العثور على ${specs.length} منتج مرشح — جاري التحقق (0/${specs.length}) عبر المتاجر المصرية...\n(قد تستغرق العملية حتى حوالي 10 دقيقة كحد أقصى — يمكنك إلغاء الفحص في أي وقت من الزر بالأسفل)`,
       reply_markup: { inline_keyboard: [[btn("إلغاء الفحص", "r:scancancel")]] } });
     const ok = await startJob(env, uid, { type: "scan", chatId, uid, u, specs, idx: 0,
       stage: "discover", sentNow: 0, progressId: progress?.result?.message_id || null,
