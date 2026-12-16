@@ -1,0 +1,2126 @@
+// Safa Radar + Safa Tracker — exact bot structure (menus, panels, flows).
+// One Worker, two webhook routes, KV-backed user settings.
+// Secrets: RADAR_BOT_TOKEN, TRACKER_BOT_TOKEN, RADAR_WEBHOOK_SECRET,
+// TRACKER_WEBHOOK_SECRET. Bindings: CHANNEL_ID, DATA (KV).
+
+const VERSION = "proxy-0.12.14";
+
+const CATEGORIES = [
+  "📱 موبايلات", "💻 لابتوبات وكمبيوتر", "🎮 ألعاب وفيديو جيم", "📺 تلفزيونات وصوتيات",
+  "🏠 أجهزة منزلية كبيرة", "🍳 أجهزة مطبخ صغيرة", "🛋️ أثاث وديكور", "🧴 عناية وجمال",
+  "💊 صيدلية وصحة", "👶 أطفال ورضع", "👕 ملابس رجالي", "👗 ملابس حريمي",
+  "👟 أحذية وشنط", "⌚ ساعات وإكسسوارات", "🌸 عطور", "🐾 حيوانات أليفة",
+  "🛒 سوبر ماركت", "🏋️ رياضة ولياقة", "🚗 سيارات وإكسسواراتها", "🧸 ألعاب أطفال",
+];
+const BANKS = ["الأهلي المصري", "مصر", "CIB", "QNB", "الإسكندرية", "العربي الأفريقي", "فودافون كاش", "انستاباي", "فاليو", "أمان"];
+const SIZES = ["XS", "S", "M", "L", "XL", "XXL", "40", "41", "42", "43", "44", "45"];
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+}
+let PROXY = null; // service binding to safa-bot-proxy (holds bot tokens; never redeployed)
+let CAPTURE = null; // audit mode: record Telegram calls instead of sending
+let CAPTURE_SEQ = 0;
+let AMAZON_TAG = null; // set from env.AMAZON_TAG only; never invented
+async function tg(token, method, payload) {
+  if (CAPTURE) {
+    CAPTURE.push({ bot: token, method, payload });
+    return { ok: true, result: { message_id: ++CAPTURE_SEQ } };
+  }
+  if (PROXY) {
+    const r = await PROXY.fetch("https://proxy/telegram", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ bot: token, method, payload }),
+    }).catch(() => null);
+    return r ? r.json().catch(() => ({ ok: false })) : { ok: false };
+  }
+  const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload),
+  });
+  return r.json().catch(() => ({ ok: false }));
+}
+const btn = (text, data) => ({ text, callback_data: data });
+const rows = (arr, n) => { const o = []; for (let i = 0; i < arr.length; i += n) o.push(arr.slice(i, i + n)); return o; };
+
+async function load(env, kind, id) {
+  const raw = env.DATA ? await env.DATA.get(`u:${kind}:${id}`) : null;
+  const base = kind === "radar"
+    ? { onboarded: false, step: 0, mode: "manual", auto: false, advanced: false, lang: "ar",
+        discount: 10, categories: [], keywords: [], timer: "off", quiet: "", lastScan: null,
+        filters: { detailed: true, trusted: false, prime: false, used: false, now: false, bypass70: false, instock: false },
+        minRating: 0, storesOff: [],
+        minSaving: 0, maxPrice: 0, banks: [], sizes: [], ignored: [], ignoredCards: {}, sent: 0, savedTotal: 0, awaiting: null,
+        seenDeals: {}, scanIdx: 0, lastAutoScan: 0, turbo: false }
+    : { advanced: false, lang: "ar", percent: 5, pausedAll: false, quiet: "", detailed: true,
+        items: [], purchases: [], awaiting: null, checks: 0 };
+  const u = raw ? { ...base, ...JSON.parse(raw) } : base;
+  if (kind === "radar") {
+    u.filters = { ...base.filters, ...(u.filters || {}) };
+    u.storesOff = u.storesOff || [];
+    u.minRating = u.minRating || 0;
+  }
+  return u;
+}
+async function save(env, kind, id, u) {
+  if (!env.DATA) return;
+  const key = `u:${kind}:${id}`, value = JSON.stringify(u);
+  try { await env.DATA.put(key, value); }
+  catch (e) {
+    // Cloudflare KV allows ~1 write/sec per key; rapid button taps hit 429.
+    await new Promise(r => setTimeout(r, 1300));
+    try { await env.DATA.put(key, value); } catch (_) { /* reply already sent */ }
+  }
+}
+
+// ---------------- Radar screens ----------------
+function radarKeyboard() {
+  return { keyboard: [[{ text: "🔍 فحص العروض الآن" }, { text: "🎛️ لوحة تحكم الرادار" }]], resize_keyboard: true };
+}
+function radarPanel(u) {
+  const ar = u.lang === "ar";
+  const text = ar
+    ? `🎛️ لوحة تحكم الرادار\n\nالحالة: ${u.auto ? "تلقائي 🟢" : "يدوي ⚪"}\nأقل خصم: ${u.discount}%\nالأقسام المختارة: ${u.categories.length} من ${CATEGORIES.length}\nالكلمات: ${u.keywords.length}${u.keywords.length ? " (الأقسام متوقفة مؤقتًا)" : ""}\nآخر فحص: ${u.lastScan || "لسه مفيش"}\nالعروض اللي وصلتك: ${u.sent}`
+    : `🎛️ Radar control panel\n\nMode: ${u.auto ? "Automatic 🟢" : "Manual ⚪"}\nMin discount: ${u.discount}%\nCategories: ${u.categories.length}/${CATEGORIES.length}\nKeywords: ${u.keywords.length}\nLast scan: ${u.lastScan || "never"}\nDeals sent: ${u.sent}`;
+  const kb = [
+    [btn(ar ? "🔍 فحص الآن" : "🔍 Scan now", "r:scan"), btn(ar ? "🔗 فحص رابط" : "🔗 Check link", "r:link")],
+    [btn(u.auto ? (ar ? "⏸️ إيقاف التلقائي" : "⏸️ Stop auto") : (ar ? "▶️ تشغيل التلقائي" : "▶️ Start auto"), "r:auto"),
+     btn(ar ? `🏷️ الخصم (${u.discount}%)` : `🏷️ Discount (${u.discount}%)`, "r:discount")],
+    [btn(ar ? "🗂️ الأقسام" : "🗂️ Categories", "r:cats"), btn(ar ? "🔤 الكلمات" : "🔤 Keywords", "r:kw")],
+  ];
+  if (u.advanced) kb.push(
+    [btn(ar ? "⏰ المؤقت والعرض" : "⏰ Timer & display", "r:timer"), btn(ar ? "🧹 الفلاتر والجودة" : "🧹 Filters", "r:filters")],
+    [btn(ar ? "🪪 بياناتي" : "🪪 My data", "r:mydata"), btn(ar ? "📊 إحصائياتي" : "📊 My stats", "r:stats")],
+  );
+  kb.push([btn(u.advanced ? (ar ? "🔽 الوضع البسيط" : "🔽 Simple mode") : (ar ? "🔼 الوضع المتقدم" : "🔼 Advanced mode"), "r:adv"),
+           btn(ar ? "🌐 English" : "🌐 عربي", "r:lang")]);
+  return { text, reply_markup: { inline_keyboard: kb } };
+}
+function catsScreen(u, prefix) {
+  const kb = rows(CATEGORIES.map((c, i) => btn(`${u.categories.includes(i) ? "✅" : "⬜"} ${c}`, `${prefix}cat:${i}`)), 2);
+  kb.push([btn("✅ تحديد الكل", `${prefix}catall`), btn("🧹 مسح الكل", `${prefix}catnone`)]);
+  kb.push([btn("⬅️ رجوع", prefix === "r:" ? "r:panel" : "r:ob2")]);
+  return { text: `🗂️ اختار الأقسام اللي تهمك (${u.categories.length} مختار):`, reply_markup: { inline_keyboard: kb } };
+}
+function discountScreen(u) {
+  const vals = [5, 10, 15, 20, 25, 30, 40, 50, 60, 70];
+  const kb = rows(vals.map(v => btn(`${u.discount === v ? "✅" : ""} ${v}%`, `r:disc:${v}`)), 5);
+  kb.push([btn("✏️ نسبة مخصصة", "r:disc:custom")], [btn("⬅️ رجوع", "r:panel")]);
+  return { text: `🏷️ أقل نسبة خصم توصلك؟\nالحالية: ${u.discount}%`, reply_markup: { inline_keyboard: kb } };
+}
+function keywordsScreen(u) {
+  const list = u.keywords.length ? u.keywords.map((k, i) => `${i + 1}. ${k}`).join("\n") : "لسه مفيش كلمات.";
+  return {
+    text: `🔤 كلمات البحث:\n${list}\n\nالصيغة:\n• + لربط البراند والمنتج والمواصفة (مثال: Anker+سماعات)\n• / للبدائل (مثال: ايفون/سامسونج)\n• فاصلة لبحثين منفصلين — خد بالك، الفاصلة ممكن توسع البحث جدًا\n• - للاستبعاد (مثال: سماعات -سلكية)\n\n⚠️ طول ما فيه كلمات، الأقسام بتتوقف مؤقتًا.`,
+    reply_markup: { inline_keyboard: [[btn("➕ إضافة كلمة", "r:kwadd"), btn("🧹 مسح الكلمات", "r:kwclear")], [btn("⬅️ رجوع", "r:panel")]] },
+  };
+}
+function timerScreen(u) {
+  const opts = [["20 دقيقة", "20m"], ["30 دقيقة", "30m"], ["ساعة", "1h"], ["3 ساعات", "3h"], ["إيقاف", "off"]];
+  const kb = rows(opts.map(([t, v]) => btn(`${u.timer === v ? "✅" : ""} ${t}`, `r:timer:${v}`)), 3);
+  kb.push([btn(`🌙 ساعات الهدوء: ${u.quiet || "غير مضبوطة"}`, "r:quiet")]);
+  kb.push([btn(`${u.turbo ? "✅" : "⬜"} ⚡ التيربو (فحص أسرع 50%)`, "r:turbo")]);
+  kb.push([btn(`🃏 بطاقة العرض: ${u.filters.detailed ? "مفصلة" : "ملخص 4 أسطر"}`, "r:detailed")]);
+  kb.push([btn("⬅️ رجوع", "r:panel")]);
+  return { text: "⏰ المؤقت والعرض\nالفحص السريع لخصومات 50%+ كل 15 دقيقة لما التلقائي يشتغل.", reply_markup: { inline_keyboard: kb } };
+}
+function filtersScreen(u) {
+  const f = u.filters;
+  const line = (label, key) => [btn(`${f[key] ? "✅" : "⬜"} ${label}`, `r:f:${key}`)];
+  const storesOn = STORE_SEARCH.length - (u.storesOff || []).length;
+  return {
+    text: `🧹 الفلاتر والجودة\nأقل توفير: ${u.minSaving || "بدون حد"} ج.م\nأقصى سعر: ${u.maxPrice || "بدون حد"} ج.م\nأقل تقييم: ${u.minRating ? u.minRating + " ⭐" : "بدون حد"}\nالمتاجر الشغالة: ${storesOn} من ${STORE_SEARCH.length}\nالمنتجات المتجاهلة: ${u.ignored.length}`,
+    reply_markup: { inline_keyboard: [
+      ...line("بائع موثوق فقط", "trusted"), ...line("Prime / Express فقط", "prime"),
+      ...line("إظهار المستعمل وResale", "used"), ...line("المتوفر فقط", "instock"),
+      ...line("تجاوز الفلاتر لعروض +70%", "bypass70"),
+      [btn(`⭐ أقل تقييم: ${u.minRating || "بدون حد"}`, "r:rating"), btn(`🏪 المتاجر (${storesOn}/${STORE_SEARCH.length})`, "r:stores")],
+      [btn("💰 أقل توفير", "r:minsaving"), btn("💸 أقصى سعر", "r:maxprice")],
+      [btn("🚫 قائمة التجاهل", "r:ignored")], [btn("⬅️ رجوع", "r:panel")],
+    ] },
+  };
+}
+function storesScreen(u) {
+  const kb = rows(STORE_SEARCH.map(([name], i) =>
+    btn(`${(u.storesOff || []).includes(name) ? "⬜" : "✅"} ${name}`, `r:store:${i}`)), 2);
+  kb.push([btn("⬅️ رجوع للفلاتر", "r:filters")]);
+  return { text: "🏪 المتاجر اللي الرادار يبحث ويقارن فيها:\nالمتجر المقفول مش هيتفحص ولا يظهر في المقارنة.", reply_markup: { inline_keyboard: kb } };
+}
+function myDataScreen(u) {
+  const kb = rows(BANKS.map((b, i) => btn(`${u.banks.includes(i) ? "✅" : "⬜"} ${b}`, `r:bank:${i}`)), 2);
+  kb.push(...rows(SIZES.map((s, i) => btn(`${u.sizes.includes(i) ? "✅" : "⬜"} ${s}`, `r:size:${i}`)), 4));
+  kb.push([btn("⬅️ رجوع", "r:panel")]);
+  return { text: "🪪 بياناتي\nاختار بنوكك ومحافظك وخدمات التقسيط عشان نحسب السعر بعد خصم البطاقة، ومقاساتك لتصفية الملابس.\nمش بنطلب أرقام بطاقات أبدًا.", reply_markup: { inline_keyboard: kb } };
+}
+function onboarding(u) {
+  if (u.step === 0) {
+    const s = catsScreen(u, "r:ob:");
+    return { text: `أهلًا بيك في رادار العروض 🛰️\nإعداد سريع في 3 خطوات.\n\nالخطوة 1 من 3: اختار أقسامك (${u.categories.length} مختار)`,
+      reply_markup: { inline_keyboard: [...s.reply_markup.inline_keyboard.slice(0, -1), [btn("التالي ➡️", "r:ob2")]] } };
+  }
+  if (u.step === 1) {
+    return { text: `الخطوة 2 من 3: طريقة الفحص وأقل خصم\nالوضع الحالي: ${u.auto ? "تلقائي" : "يدوي"} — أقل خصم ${u.discount}%`,
+      reply_markup: { inline_keyboard: [
+        [btn(`${!u.auto ? "✅" : "⬜"} يدوي`, "r:obmode:manual"), btn(`${u.auto ? "✅" : "⬜"} تلقائي`, "r:obmode:auto")],
+        ...rows([5, 10, 15, 20, 30, 50].map(v => btn(`${u.discount === v ? "✅" : ""} ${v}%`, `r:obdisc:${v}`)), 3),
+        [btn("التالي ➡️", "r:ob3")],
+      ] } };
+  }
+  const kb = rows(BANKS.map((b, i) => btn(`${u.banks.includes(i) ? "✅" : "⬜"} ${b}`, `r:obbank:${i}`)), 2);
+  kb.push(...rows(SIZES.map((s, i) => btn(`${u.sizes.includes(i) ? "✅" : "⬜"} ${s}`, `r:obsize:${i}`)), 4));
+  kb.push([btn("✅ إنهاء الإعداد", "r:obdone"), btn("تخطي", "r:obdone")]);
+  return { text: "الخطوة 3 من 3: بطاقاتك ومقاساتك (اختياري)\nمش بنطلب أرقام بطاقات أبدًا.", reply_markup: { inline_keyboard: kb } };
+}
+
+// ---------------- Tracker screens ----------------
+function trackerKeyboard() {
+  return { keyboard: [[{ text: "📦 منتجاتي" }, { text: "➕ إضافة منتج" }], [{ text: "🎛️ لوحة تحكم التتبع" }]], resize_keyboard: true };
+}
+function trackerPanel(u) {
+  const kb = [
+    [btn("➕ إضافة منتج", "t:add"), btn(`📦 منتجاتي (${u.items.length})`, "t:list")],
+    [btn("🔄 فحص الآن", "t:check"), btn(`📉 نسبة التنبيه (${u.percent}%)`, "t:percent")],
+    [btn(u.pausedAll ? "▶️ تشغيل كل التنبيهات" : "⏸️ إيقاف كل التنبيهات", "t:pauseall"),
+     btn(`🌙 ساعات الهدوء: ${u.quiet || "غير مضبوطة"}`, "t:quiet")],
+  ];
+  if (u.advanced) kb.push(
+    [btn("📊 إحصائياتي", "t:stats"), btn(`🛍️ مشترياتي (${u.purchases.length})`, "t:purchases")],
+    [btn(`🃏 تفاصيل البيانات: ${u.detailed ? "كاملة" : "مختصرة"}`, "t:detailed"), btn("🗑️ مسح القائمة", "t:clear")],
+  );
+  kb.push([btn(u.advanced ? "🔽 الوضع البسيط" : "🔼 الوضع المتقدم", "t:adv"), btn("🌐 اللغة", "t:lang")]);
+  return { text: `🎛️ لوحة تحكم التتبع\n\nمنتجات متتبعة: ${u.items.length}\nنسبة التنبيه الافتراضية: ${u.percent}% + عودة المخزون\nالتنبيهات: ${u.pausedAll ? "موقوفة ⏸️" : "شغالة 🟢"}\nالفحص كل 15 دقيقة.`,
+    reply_markup: { inline_keyboard: kb } };
+}
+function itemCard(it, i) {
+  const change = (it.addedPrice && it.price && it.addedPrice !== it.price)
+    ? `\nمن ساعة ما ضفته: ${it.price < it.addedPrice ? "نزل" : "زاد"} ${Math.abs(Math.round((1 - it.price / it.addedPrice) * 100))}% (كان ${Number(it.addedPrice).toLocaleString("en-US")} ج.م)` : "";
+  const meta = [
+    it.rating ? `⭐ ${it.rating}${it.reviewCount ? ` (${Number(it.reviewCount).toLocaleString("en-US")} تقييم)` : ""}` : "",
+    it.express ? "🚀 نون إكسبريس" : it.prime ? "🚀 Prime" : "",
+    it.seller ? `🏪 البائع: ${it.seller}` : "",
+    it.outOfStock ? "📭 غير متوفر دلوقتي" : "",
+  ].filter(Boolean).join(" • ");
+  return {
+    text: `📦 ${it.title || it.url}\nالمتجر: ${it.store}\n${it.price ? `السعر الحالي: ${Number(it.price).toLocaleString("en-US")} ج.م${it.oldPrice ? ` (بدلاً من ${Number(it.oldPrice).toLocaleString("en-US")})` : ""}\n` : "السعر: لسه هيتفحص\n"}${meta ? meta + "\n" : ""}${it.target ? `🎯 هدفك: ${it.target} ج.م\n` : ""}📉 تنبيه عند نزول ${it.percent}%${it.restock ? " + عودة المخزون" : ""}${change}${it.paused ? "\n⏸️ موقوف مؤقتًا" : ""}`,
+    reply_markup: { inline_keyboard: [
+      [btn("🎯 سعر مستهدف", `t:target:${i}`), btn("📉 نسبة النزول", `t:pct:${i}`)],
+      [btn(it.restock ? "✅ تنبيه المخزون" : "⬜ تنبيه المخزون", `t:restock:${i}`), btn("📈 السجل", `t:hist:${i}`)],
+      [btn(it.paused ? "▶️ تشغيل" : "⏸️ إيقاف مؤقت", `t:pause:${i}`), btn("🛍️ اشتريته", `t:bought:${i}`), btn("🗑️ حذف", `t:del:${i}`)],
+    ] },
+  };
+}
+
+// ---------------- Store engine (Scrape.do) ----------------
+const STORE_SEARCH = [
+  ["أمازون مصر", q => `https://www.amazon.eg/s?k=${encodeURIComponent(q)}&language=en_AE`],
+  ["نون مصر", q => `https://www.noon.com/egypt-en/search/?q=${encodeURIComponent(q)}`],
+  ["جوميا", q => `https://www.jumia.com.eg/catalog/?q=${encodeURIComponent(q)}`],
+  ["بي تك", q => `https://btech.com/en/catalogsearch/result/?q=${encodeURIComponent(q)}`,
+    q => `https://btech.com/ar/catalogsearch/result/?q=${encodeURIComponent(q)}`],
+  ["كارفور", q => `https://www.carrefouregypt.com/mafegy/en/search?text=${encodeURIComponent(q)}`],
+  ["تو بي", q => `https://2b.com.eg/en/catalogsearch/result/?q=${encodeURIComponent(q)}`,
+    q => `https://2b.com.eg/ar/catalogsearch/result/?q=${encodeURIComponent(q)}`],
+  ["كمبيوساينس", q => `https://compuscience.com.eg/en/search?controller=search&s=${encodeURIComponent(q)}`],
+  ["كمبيومارتس", q => `https://www.compumarts.com/search?q=${encodeURIComponent(q)}`],
+  // proxy-0.9.2: verified live 2026-12-16 (searchPrice on real pages:
+  // Raya iphone-15 -> 57,999; El Ghazawy Arabic titles need aliases below).
+  ["راية شوب", q => `https://www.rayashop.com/en/search/${encodeURIComponent(q.trim().replace(/\s+/g, "-"))}`],
+  ["الغزاوي", q => `https://elghazawy.com/ar/search?search=${encodeURIComponent(q)}`],
+  ["سبينيس", q => `https://spinneys-egypt.com/en/search?q=${encodeURIComponent(q)}`],
+  ["تريدلاين", q => `https://tradelinestores.com/search?q=${encodeURIComponent(q)}`],
+  ["دريم 2000", q => `https://dream2000.com/en/search?q=${encodeURIComponent(q)}`],
+  ["البدر", q => `https://elbadrgroupeg.store/index.php?route=product/search&search=${encodeURIComponent(q)}`],
+  ["الفرنسية", q => `https://alfrensia.com/en/?s=${encodeURIComponent(q)}&post_type=product`],
+  ["كيمو ستور", q => `https://kimostore.net/ar/search?q=${encodeURIComponent(q)}`],
+  ["هاردوير ماركت", q => `https://hardwaremarket.net/shop/?s=${encodeURIComponent(q)}&post_type=product`],
+  ["كايرو سيلز", q => `https://cairosales.com/ar/search?controller=search&s=${encodeURIComponent(q)}`],
+  ["أدوات مصر", q => `https://adwatmisr.com/search?q=${encodeURIComponent(q)}`],
+  ["كوركماز", q => `https://korkmazeg.com/?s=${encodeURIComponent(q)}`],
+  ["أور كيدز", q => `https://shop-ourkids.com/search?q=${encodeURIComponent(q)}`],
+  ["فن فاكتوري", q => `https://funfactorystores.com/search?q=${encodeURIComponent(q)}`],
+  ["هوكس بوكس", q => `https://hocuspocuseg.com/search?q=${encodeURIComponent(q)}`],
+  ["هوبي كورنر", q => `https://www.hobbycorneregypt.com/search?q=${encodeURIComponent(q)}`],
+  ["كروكودايس", q => `https://crocodice.net/search?q=${encodeURIComponent(q)}`],
+  ["صيدلية بلوم", q => `https://www.bloompharmacy.com/search?q=${encodeURIComponent(q)}`],
+  ["سورس بيوتي", q => `https://sourcebeauty.com/search?q=${encodeURIComponent(q)}`],
+  ["إيجيبشان دراج ستور", q => `https://egyptiandrugstore.com/index.php?route=product/search&search=${encodeURIComponent(q)}`],
+  ["صيدليات الفؤاد", q => `https://alfouadpharmacies.com/search?q=${encodeURIComponent(q)}`],
+  ["أنور ستور", q => `https://anwar.store/search?q=${encodeURIComponent(q)}`],
+  ["آي فيت", q => `https://ifit-eg.com/?s=${encodeURIComponent(q)}&post_type=product`],
+  ["ماكس ماصل", q => `https://www.maxmuscleelite.com/search?q=${encodeURIComponent(q)}`],
+  ["أمين بيت شوب", q => `https://aminpetshop.com/search/suggest.json?q=${encodeURIComponent(q)}&resources[type]=product&resources[limit]=5`],
+  ["بيتسيكا", q => `https://petsika.com/search/suggest.json?q=${encodeURIComponent(q)}&resources[type]=product&resources[limit]=5`],
+  ["زيما بيتس", q => `https://zimapets.com/search/suggest.json?q=${encodeURIComponent(q)}&resources[type]=product&resources[limit]=5`],
+  ["بيتس زون مصر", q => `https://petszone-eg.com/search/suggest.json?q=${encodeURIComponent(q)}&resources[type]=product&resources[limit]=5`],
+  ["بيت يارد", q => `https://petyardstores.com/search/suggest.json?q=${encodeURIComponent(q)}&resources[type]=product&resources[limit]=5`],
+  ["بيت فريند", q => `https://petfriendstores.com/search/suggest.json?q=${encodeURIComponent(q)}&resources[type]=product&resources[limit]=5`],
+  ["أنيمالز ريبابليك", q => `https://animalsrepublic.org/search/suggest.json?q=${encodeURIComponent(q)}&resources[type]=product&resources[limit]=5`],
+  ["بيتس لاونج", q => `https://pets-lounge.com/search/suggest.json?q=${encodeURIComponent(q)}&resources[type]=product&resources[limit]=5`],
+  ["بيتس أوفيس", q => `https://www.petsoffice.com/search?q=${encodeURIComponent(q)}`],
+  ["بيت بيبول مصر", q => `https://petpeopleegypt.com/search?q=${encodeURIComponent(q)}`],
+  ["على بابك", q => `https://3alababak.com/search?q=${encodeURIComponent(q)}`],
+  ["إنترسبورت", q => `https://www.intersport.com.eg/search?q=${encodeURIComponent(q)}`],
+  ["سبورتس مول", q => `https://sportsmallegypt.com/search?q=${encodeURIComponent(q)}`],
+  ["إماراتي سنتس", q => `https://emaratiscents.com/search?q=${encodeURIComponent(q)}`],
+  ["رامفا بيوتي", q => `https://ramfabeauty.com/search?q=${encodeURIComponent(q)}`],
+];
+async function fetchStorePage(env, entry, term) {
+  for (const make of entry.slice(1)) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const page = await fetchPage(env, make(term));
+      if (page) return page;
+    }
+  }
+  return null;
+}
+async function fetchPage(env, url) {
+  // 1) Direct fetch from the worker with full browser headers (primary path, free)
+  let d = null;
+  for (let attempt = 0; attempt < 2 && !d; attempt++) {
+  d = await fetch(url, { headers: {
+      "user-agent": /cairosales|compuscience|2b\.com|compumarts/.test(url)
+        ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+        : "Mozilla/5.0 (Linux; Android 14; HONOR 400 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36", // desktop UA only for PrestaShop/Magento stores that serve a price-less AJAX shell to mobile UA; Amazon reads better as mobile
+      "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+      "accept-language": "ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7" },
+    signal: AbortSignal.timeout(20000) }).catch(() => null);
+  if (d && !d.ok) d = null;
+  }
+  if (d && d.ok) { const t = await d.text().catch(() => null); if (t && (t.length > 500 || t.trim().startsWith("{"))) return t; }
+  // 2) Rare assisted fallback via proxy, capped at 20/day in KV, never repeated for same URL same day
+  if (env.BOT_PROXY && env.DATA) {
+    const day = new Date().toISOString().slice(0, 10);
+    const capKey = `fallback:${day}`;
+    let used = [];
+    try { used = JSON.parse(await env.DATA.get(capKey)) || []; } catch {}
+    if (used.length >= 20 || used.includes(url)) return null;
+    used.push(url);
+    await env.DATA.put(capKey, JSON.stringify(used), { expirationTtl: 172800 });
+    const r = await env.BOT_PROXY.fetch("https://proxy/scrape", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ url }), signal: AbortSignal.timeout(50000),
+    }).catch(() => null);
+    if (!r || !r.ok) return null;
+    const t = await r.text().catch(() => null);
+    return t && t.length > 500 ? t : null;
+  }
+  return null;
+}
+function cleanText(s) {
+  return (s || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/gi, " ")
+    .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)))
+    .replace(/&amp;/g, "&").replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'").replace(/\s+/g, " ").trim();
+}
+function parsePrice(s) {
+  if (!s) return null;
+  const n = parseFloat(String(s).replace(/[^\d.]/g, ""));
+  return n > 0 ? Math.round(n) : null;
+}
+// --- proxy-0.5.1: extraction sanity (Muhammad's FreeBuds screenshot bug) ---
+// Root cause was: og:title "Amazon.eg" accepted as the product title, the
+// first generic "price": JSON value (an installment/fragment amount) taken
+// as the Amazon price, then a generic search query returning junk store
+// prices, with no outlier guard before the median. Every layer below now
+// rejects or sanity-checks its input instead of trusting the first match.
+const GENERIC_TITLES = new Set([
+  "amazon", "amazon eg", "amazon.eg", "amazon egypt", "noon", "noon egypt",
+  "jumia", "jumia egypt", "b tech", "b.tech", "btech", "carrefour",
+  "carrefour egypt", "2b", "أمازون", "أمازون مصر", "نون", "نون مصر",
+  "جوميا", "بي تك", "كارفور", "متجر", "تسوق", "online shopping", "shopping",
+]);
+const STORE_WORDS = new Set([
+  "amazon", "noon", "jumia", "btech", "carrefour", "eg", "egypt", "store",
+  "shop", "online", "buy", "price", "أمازون", "نون", "جوميا", "كارفور",
+  "مصر", "متجر", "سعر", "شراء", "اونلاين", "أونلاين",
+]);
+function normalizeText(s) {
+  return String(s || "").toLowerCase()
+    .replace(/[إأآ]/g, "ا").replace(/ة/g, "ه").replace(/ى/g, "ي")
+    .replace(/ؤ/g, "و").replace(/ئ/g, "ي").replace(/ـ/g, "");
+}
+function cleanTitle(s) {
+  let t = cleanText(s);
+  // Strip store suffixes/prefixes glued onto <title> / og:title values.
+  t = t.replace(/^(amazon\.eg|amazon|noon|jumia|b\.?tech|carrefour|2b)\s*[-|:–—]\s*/i, "");
+  t = t.replace(/\s*[-|:–—]\s*(amazon\.eg|amazon egypt|amazon|noon( egypt)?|jumia( egypt)?|b\.?tech|carrefour( egypt)?|2b)(\s.*)?$/i, "");
+  t = t.replace(/\s*[-|:–—]\s*(تسوق|اشتري|شراء).*$/i, "");
+  return t.replace(/\s+/g, " ").trim();
+}
+function isUsableTitle(title) {
+  const t = cleanTitle(title);
+  if (!t || t.length < 8) return false;
+  const norm = normalizeText(t).replace(/[^\p{L}\p{N} ]/gu, " ").replace(/\s+/g, " ").trim();
+  if (!norm || GENERIC_TITLES.has(norm) || GENERIC_TITLES.has(t.toLowerCase())) return false;
+  const words = norm.split(" ").filter(Boolean);
+  const productWords = words.filter(w => !STORE_WORDS.has(w));
+  if (!productWords.length) return false;
+  if (words.length === 1 && !(t.length >= 6 && /\d/.test(t) && /\p{L}/u.test(t))) return false;
+  return true;
+}
+function pickTitle(candidates) {
+  for (const c of candidates) {
+    if (c && isUsableTitle(c)) return cleanTitle(c);
+  }
+  return null;
+}
+// Prices whose nearby context says installment/shipping/discount-amount etc.
+// are not the product price, wherever they appear.
+const BAD_PRICE_CONTEXT = /قسط|تقسيط|شهري|شهريا|مقدم|شحن|توصيل|خصم|وفّر|وفر|كاش\s*باك|installment|monthly|per\s*month|\/\s*month|down\s*payment|shipping|delivery|cashback|\bsave\b/i;
+function badPriceContext(text, index, matchLen = 0) {
+  const win = text.slice(Math.max(0, index - 180), index + matchLen + 100);
+  return BAD_PRICE_CONTEXT.test(win);
+}
+function priceFromWholeFraction(segment) {
+  const m = segment.match(/a-price-whole["']?[^>]*>\s*([\d,]+)[\s\S]{0,160}?a-price-fraction["']?[^>]*>\s*(\d{1,2})/i)
+    || segment.match(/a-price-whole["']?[^>]*>\s*([\d,]+)/i);
+  if (!m) return null;
+  const whole = parsePrice(m[1]);
+  if (!whole) return null;
+  const frac = m[2] ? parseInt(m[2], 10) : 0;
+  return Math.round(whole + frac / 100);
+}
+// The real Amazon buy-box price block, never the first "price": in the page
+// (that is routinely an installment, shipping, or other-product value).
+function amazonPriceBlock(html) {
+  const anchors = [
+    /id=["']corePriceDisplay[^"']*["']/i,
+    /id=["']corePrice_feature_div["']/i,
+    /id=["']corePrice_desktop["']/i,
+    /class=["'][^"']*priceToPay[^"']*["']/i,
+    /id=["']priceblock_ourprice["']/i,
+    /id=["']price_inside_buybox["']/i,
+  ];
+  for (const anchor of anchors) {
+    const m = html.match(anchor);
+    if (!m) continue;
+    const segment = html.slice(m.index, m.index + 6000);
+    const off = segment.match(/a-offscreen["']?[^>]*>\s*(?:EGP|ج\.م|جنيه)?\s*([\d,]+(?:\.\d+)?)/i);
+    const wf = priceFromWholeFraction(segment);
+    // a-offscreen inside the price block is the full price; whole+fraction
+    // agrees with it when both exist. Prefer whichever is present, and if
+    // they disagree wildly trust whole+fraction (offscreen can be a
+    // per-unit or installment line in some layouts).
+    if (off && wf) {
+      const offPrice = parsePrice(off[1]);
+      if (offPrice && offPrice / wf >= 0.35 && offPrice / wf <= 3) return wf; // whole+fraction = buybox sale price
+      return wf;
+    }
+    if (wf) return wf;
+    if (off) return parsePrice(off[1]);
+    const plain = segment.match(/(?:EGP|ج\.م|جنيه)\s*([\d,]{2,})/i);
+    if (plain && !badPriceContext(segment, plain.index, plain[0].length)) return parsePrice(plain[1]);
+  }
+  // No buy-box anchor: first a-price-whole that is not a struck-through
+  // list price (a-text-price) and not in installment context.
+  const re = /a-price-whole["']?[^>]*>\s*([\d,]+)/gi;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const before = html.slice(Math.max(0, m.index - 300), m.index);
+    if (/a-text-price/i.test(before.slice(-200))) continue;
+    if (badPriceContext(html, m.index, m[0].length)) continue;
+    const wf = priceFromWholeFraction(html.slice(m.index, m.index + 400));
+    if (wf) return wf;
+  }
+  return null;
+}
+function genericPrice(html) {
+  // Last resort only, and every candidate must survive context checks.
+  const patterns = [
+    /"price"\s*:\s*"?([\d,]+\.?\d*)"?/gi,
+    /(?:EGP|ج\.م|جنيه)\s*([\d,]{2,})/gi,
+    /([\d,]{2,})\s*(?:EGP|ج\.م|جنيه)/gi,
+  ];
+  for (const re of patterns) {
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      const price = parsePrice(m[1]);
+      if (!price || price < 20 || price > 500000) continue;
+      if (badPriceContext(html, m.index, m[0].length)) continue;
+      return price;
+    }
+  }
+  return null;
+}
+// --- proxy-0.6.0: full product read (image, rating+reviews, seller,
+// Prime/Express, availability, used) for the photo deal card. Every field
+// is optional and only shown when actually found on the page.
+function validImage(u) {
+  if (!u || typeof u !== "string") return null;
+  let s = u.replace(/&amp;/g, "&").trim();
+  if (s.startsWith("//")) s = "https:" + s;
+  if (!/^https:\/\//i.test(s)) return null;
+  if (/logo|sprite|placeholder|no[-_]?image|favicon|icon/i.test(s)) return null;
+  return s.slice(0, 600);
+}
+function metaContent(html, key) {
+  const re1 = new RegExp(`<meta[^>]+(?:property|name)=["']${key}["'][^>]+content=["']([^"']+)["']`, "i");
+  const re2 = new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']${key}["']`, "i");
+  const m = html.match(re1) || html.match(re2);
+  return m ? m[1] : null;
+}
+function cleanSeller(s) {
+  if (!s) return null;
+  const t = cleanText(String(s)).replace(/\s+/g, " ").trim();
+  if (!t || t.length < 2 || t.length > 60) return null;
+  if (/^(amazon|noon|jumia|أمازون|نون|جوميا)$/i.test(t)) return t;
+  if (/^(seller|بائع|المتجر|store)$/i.test(t)) return null;
+  if (/["{}<>]/.test(t)) return null;
+  return t;
+}
+function extractProduct(html, url) {
+  if (!html) return null;
+  let ldTitle = null, ldPrice = null, rating = null, reviewCount = null;
+  let ldImage = null, ldSeller = null, ldAvailability = null;
+  const ld = html.match(/<script[^>]+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi) || [];
+  for (const block of ld) {
+    try {
+      const data = JSON.parse(block.replace(/<script[^>]*>|<\/script>/gi, ""));
+      const queue = Array.isArray(data) ? [...data] : [data];
+      while (queue.length) {
+        const it = queue.shift();
+        if (!it || typeof it !== "object") continue;
+        if (Array.isArray(it["@graph"])) queue.push(...it["@graph"]);
+        if (it["@type"] === "Product" || it.offers) {
+          if (!ldTitle && it.name) ldTitle = it.name;
+          if (!ldImage && it.image) {
+            const im = Array.isArray(it.image) ? it.image[0] : it.image;
+            ldImage = typeof im === "string" ? im : (im && im.url);
+          }
+          const off = Array.isArray(it.offers) ? it.offers[0] : it.offers;
+          if (off && !ldPrice) ldPrice = parsePrice(off.price || off.lowPrice);
+          if (off && !ldAvailability && off.availability) ldAvailability = String(off.availability);
+          if (off && !ldSeller && off.seller) ldSeller = typeof off.seller === "string" ? off.seller : off.seller.name;
+          if (it.aggregateRating) {
+            if (!rating) rating = it.aggregateRating.ratingValue;
+            if (!reviewCount) reviewCount = parseInt(it.aggregateRating.reviewCount || it.aggregateRating.ratingCount, 10) || null;
+          }
+        }
+      }
+    } catch {}
+  }
+  // Title priority: #productTitle, JSON-LD name, <h1>, og:title, <title>.
+  // Generic store-name titles are rejected at every step, so a generic
+  // title can never become the comparison search query.
+  const productTitleEl = html.match(/id=["']productTitle["'][^>]*>([\s\S]*?)<\//i);
+  const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  const ogTitle = metaContent(html, "og:title");
+  const docTitle = html.match(/<title[^>]*>([^<]+)<\/title>/i);
+  const title = pickTitle([
+    productTitleEl && productTitleEl[1],
+    ldTitle,
+    h1 && h1[1],
+    ogTitle,
+    docTitle && docTitle[1],
+  ]);
+  // Price: real price block first; JSON-LD offers sanity-checked against
+  // it; generic first-match only as a context-checked last resort.
+  const blockPrice = amazonPriceBlock(html);
+  let price = null;
+  if (blockPrice && ldPrice) {
+    price = blockPrice;
+  } else {
+    price = blockPrice || ldPrice || genericPrice(html);
+  }
+  let oldPrice = null;
+  const old = html.match(/a-text-price[^>]*>[\s\S]{0,200}?a-offscreen">[^<]*?([\d,]+)/i)
+    || html.match(/"(?:oldPrice|old_price|wasPrice|was_price|listPrice|list_price|price_was|originalPrice|original_price|retailPrice|retail_price|msrp|strikePrice|strike_price|crossedPrice|was)"\s*:\s*"?([\d,]+\.?\d*)"?/i)
+    || html.match(/(?:السعر قبل الخصم|بدلاً من|بدلا من)\s*:?\s*([\d,]{2,})/);
+  if (old) oldPrice = parsePrice(old[1]);
+  if (oldPrice && price && (oldPrice <= price || oldPrice > price * 4)) oldPrice = null;
+  if (!rating) {
+    const m = html.match(/([\d.]+)\s*من\s*5/) || html.match(/"ratingValue"\s*:\s*"?([\d.]+)/)
+      || html.match(/"rating"\s*:\s*"?([\d.]+)"?/);
+    if (m) rating = m[1];
+  }
+  rating = parseFloat(rating);
+  rating = (rating > 0 && rating <= 5) ? Math.round(rating * 10) / 10 : null;
+  if (!reviewCount) {
+    const m = html.match(/id=["']acrCustomerReviewText["'][^>]*>\s*([\d,]+)/i)
+      || html.match(/"reviewCount"\s*:\s*"?([\d,]+)/)
+      || html.match(/([\d,]+)\s*(?:تقييم|مراجعة|ratings?|reviews?)/i);
+    if (m) reviewCount = parseInt(String(m[1]).replace(/,/g, ""), 10) || null;
+  }
+  // Image: JSON-LD, og:image, Amazon landing image, Noon CDN, first big img.
+  const landing = html.match(/id=["']landingImage["'][^>]*(?:data-old-hires|src)=["']([^"']+)["']/i)
+    || html.match(/(?:data-old-hires|src)=["']([^"']+)["'][^>]*id=["']landingImage["']/i);
+  const noonImg = html.match(/https:\/\/f\.nooncdn\.com\/[^"'\s\\]+/i);
+  const image = validImage(ldImage) || validImage(metaContent(html, "og:image"))
+    || validImage(metaContent(html, "twitter:image")) || validImage(landing && landing[1])
+    || validImage(noonImg && noonImg[0]);
+  // Seller / fulfilment.
+  const sellerM = html.match(/id=["']sellerProfileTriggerId["'][^>]*>([\s\S]*?)<\//i)
+    || html.match(/(?:يباع من|يُباع من|Sold by)\s*:?\s*(?:<[^>]+>\s*)*([^<\n"{}]{2,60})/i)
+    || html.match(/"(?:seller_name|sellerName|partner_name)"\s*:\s*"([^"]{2,60})"/);
+  let seller = cleanSeller(sellerM && sellerM[1]) || cleanSeller(ldSeller);
+  if (!seller) {
+    const arSeller = html.match(/(?:البائع|بائع)\s*:\s*(?:<[^>]+>\s*)*([^<\n"{}]{2,60})/);
+    seller = cleanSeller(arSeller && arSeller[1]);
+  }
+  const head = html.slice(0, 300000);
+  const express = /noon[\s_-]?express|نون\s*إكسبريس|نون\s*اكسبريس/i.test(head);
+  const prime = /amazon\s*prime|أمازون\s*برايم|prime\s*delivery|توصيل\s*برايم/i.test(head)
+    || /class=["'][^"']*prime[^"']*["']/i.test(head.slice(0, 120000));
+  if (!seller && /بائع مستقل|independent seller/i.test(head)) seller = "بائع مستقل";
+  const used = /مستعمل|resale|used\s*-\s*(?:like new|very good|good|acceptable)/i.test(head.slice(0, 120000));
+  const outExplicit = /غير متوفر|out of stock|currently unavailable|نفدت الكمية|غير متاح حاليًا/i.test(head)
+    || /OutOfStock/i.test(ldAvailability || "");
+  const inStock = /InStock/i.test(ldAvailability || "") || Boolean(price && !outExplicit);
+  const pageText = cleanText(html.slice(0, 400000));
+  const bankMentions = BANKS.filter(b => pageText.includes(b)
+    || (b === "CIB" && /\bCIB\b/.test(pageText))
+    || (b === "QNB" && /\bQNB\b/.test(pageText)));
+  const installment = /تقسيط|installment/i.test(pageText);
+  const bankDiscounts = [];
+  for (const bank of bankMentions) {
+    let idx = pageText.indexOf(bank);
+    while (idx >= 0) {
+      const segStart = Math.max(pageText.lastIndexOf(".", idx), pageText.lastIndexOf("\n", idx), idx - 120);
+      const segEndRaw = [pageText.indexOf(".", idx), pageText.indexOf("\n", idx)].filter(x => x > idx);
+      const segEnd = Math.min(segEndRaw.length ? Math.min(...segEndRaw) : idx + 160, idx + bank.length + 120);
+      const window = pageText.slice(segStart + 1, segEnd);
+      const m = window.match(/(?:خصم|discount|off)[^%]{0,40}?(\d{1,2})\s*%/i)
+        || window.match(/(\d{1,2})\s*%[^%]{0,40}?(?:خصم|discount|off)/i);
+      if (m) {
+        const pct = parseInt(m[1], 10);
+        if (pct >= 1 && pct <= 60 && !bankDiscounts.some(d => d.bank === bank))
+          bankDiscounts.push({ bank, pct });
+        break;
+      }
+      idx = pageText.indexOf(bank, idx + bank.length);
+    }
+  }
+  return { title, price, oldPrice, rating, reviewCount, image, seller, bankMentions, bankDiscounts, installment,
+    express, prime, used, inStock, outOfStock: outExplicit && !price, url, store: storeOf(url) };
+}
+
+function modelTokens(title) {
+  const seen = new Set();
+  const out = [];
+  for (const w of normalizeText(title).replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/)) {
+    if (!w || seen.has(w)) continue;
+    if (STORE_WORDS.has(w)) continue;
+    if (/^(with|and|for|the|new|جديد|اصلي|أصلي)$/.test(w)) continue;
+    // 2-char tokens allowed only when they carry a digit (model codes
+    // like 6i, A17 fragments, S24 pieces).
+    if (w.length < 3 && !(w.length === 2 && /\d/.test(w))) continue;
+    seen.add(w);
+    out.push(w);
+  }
+  return out.slice(0, 8);
+}
+const TOKEN_ALIASES = {
+  iphone: "ايفون", apple: "ابل", samsung: "سامسونج", galaxy: "جالاكسي",
+  anker: "انكر", soundcore: "ساوند", xiaomi: "شاومي", redmi: "ريدمي",
+  huawei: "هواوي", honor: "هونر", oppo: "اوبو", vivo: "فيفو",
+  realme: "ريلمي", infinix: "انفينكس", nokia: "نوكيا", lenovo: "لينوفو",
+  asus: "اسوس", hp: "اتش بي", dell: "ديل", sony: "سوني", lg: "ال جي",
+  toshiba: "توشيبا", sharp: "شارب", beko: "بيكو", tornado: "تورنيدو",
+  fresh: "فريش", kiriazi: "كريازي", unionaire: "يونيون اير",
+  blender: "خلاط", coffee: "قهوه", laptop: "لابتوب", phone: "موبايل",
+  washing: "غساله", fridge: "ثلاجه", conditioner: "تكييف", tv: "تلفزيون",
+};
+function badSearchPriceContext(text, index, matchLen = 0) {
+  const win = text.slice(Math.max(0, index - 180), index + matchLen + 100);
+  if (/قسط|تقسيط|شهري|مقدم|شحن|توصيل|كاش\s*باك|installment|monthly|per\s*month|down\s*payment|shipping|delivery|cashback/.test(win)) return true;
+  const near = text.slice(Math.max(0, index - 15), index + matchLen + 15);
+  return /خصم|وفّر|وفر|\bsave\b/.test(near);
+}
+function structuredSearchPrice(html, tokens, exclude = []) {
+  const lowerHtml = html.toLowerCase();
+  const normTokens = (tokens || []).map(t => normalizeText(t)).filter(t => /[a-z0-9]/.test(t));
+  if (!normTokens.length) return null;
+  const cands = [];
+  const res = [/data-price-amount=["']([\d.]+)["']/gi, /"price"\s*:\s*"?(\d{3,7}(?:\.\d{1,2})?)"?/gi];
+  for (const re of res) {
+    let m;
+    while ((m = re.exec(html)) !== null) {
+      let price = Math.round(parseFloat(m[1]));
+      if (re.source.startsWith('"price"') && price >= 100000) price = Math.round(price / 100);
+      if (!price || price < 50 || price > 500000) continue;
+      const window = lowerHtml.slice(Math.max(0, m.index - 2500), m.index + 800);
+      if (exclude.some(x => window.includes(normalizeText(x)))) continue;
+      if (/installment|monthly|تقسيط|قسط/.test(window.slice(-900))) continue;
+      let hits = 0, score = 0;
+      for (const t of normTokens) {
+        const alias = TOKEN_ALIASES[t];
+        if (!window.includes(t) && !(alias && window.includes(normalizeText(alias)))) continue;
+        hits++; score += /\d/.test(t) ? 3 : 1;
+      }
+      if (hits < Math.min(2, normTokens.length)) continue;
+      cands.push({ price, score });
+    }
+  }
+  if (!cands.length) return null;
+  cands.sort((a, b) => b.score - a.score || a.price - b.price);
+  let top = cands.filter(c => c.score === cands[0].score).map(c => c.price).sort((a, b) => a - b);
+  // Accessories for the same model sit far below the product itself.
+  const maxP = top[top.length - 1];
+  if (maxP > 5000) top = top.filter(x => x >= maxP / 8);
+  return top[Math.floor(top.length / 4)]; // lower quartile: real base-model price, not bundle/max variant
+}
+function searchPrice(html, tokens, exclude = []) {
+  if (!html) return null;
+  if (html.trim().startsWith("{")) {
+    try { const j = JSON.parse(html);
+      const prods = j?.resources?.results?.products || [];
+      const avail = prods.filter(x => x.available !== false && Number(x.price) > 0);
+      if (avail.length) return Math.min(...avail.map(x => Number(x.price)));
+    } catch {}
+  }
+  tokens = (tokens || []).filter(t => /[a-z0-9]/i.test(t));
+  const text = cleanText(html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " "));
+  const lower = normalizeText(text);
+  const normTokens = tokens.map(t => normalizeText(t)).filter(Boolean);
+  const hasDigitToken = normTokens.some(t => /\d/.test(t));
+  const candidates = [];
+  const priceRes = [/([\d,]{2,}(?:\.\d{1,2})?)\s*(?:EGP|ج\.م|جنيه|\bLE\b)/gi, /(?:EGP|ج\.م|\bLE\b)\s*([\d,]{2,}(?:\.\d{1,2})?)/gi];
+  for (const re of priceRes) {
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const price = parsePrice(m[1]);
+    if (!price || price < 20 || price > 500000) continue;
+    // Installment/shipping/discount-amount context kills the candidate
+    // no matter how well the product tokens match around it.
+    if (badSearchPriceContext(lower, m.index, m[0].length)) continue;
+    if (/-\s*$/.test(text.slice(Math.max(0, m.index - 4), m.index))) continue;
+    const window = lower.slice(Math.max(0, m.index - 400), m.index + 120);
+    // Accessory results (case/cover/charger for the searched device) are not the product
+    if (/iphone|laptop|rtx|macbook|playstation|samsung|galaxy/.test(normTokens.join(" "))
+        && /\b(case|cover|charger|cable|protector|holder|stand|adapter|strap|band)\b|جراب|كفر|شاحن|كابل|حامل|واقي|اسكرينة/.test(window)) continue;
+    // Electronics searches: a sub-5000 price is an accessory, not the device
+    if (/iphone|laptop|rtx|macbook|playstation/.test(normTokens.join(" ")) && price < 5000) continue;
+    if (exclude.some(x => window.includes(normalizeText(x)))) continue;
+    let hits = 0, score = 0, digitHit = false;
+    for (const t of normTokens) {
+      const alias = TOKEN_ALIASES[t];
+      if (!window.includes(t) && !(alias && window.includes(normalizeText(alias)))) continue;
+      hits++;
+      if (/\d/.test(t)) { digitHit = true; score += 3; }
+      else score += t.length >= 5 ? 2 : 1;
+    }
+    if (normTokens.length && hits < Math.min(2, normTokens.length)) continue;
+    // When the product name carries a model number, a price with no
+    // model-number match nearby needs broad name agreement to count.
+    if (hasDigitToken && !digitHit && hits < 3) continue;
+    candidates.push({ price, hits, score, at: m.index });
+  }
+  }
+  // Store-specific price markup (Noon selling price, Amazon offscreen) tied to matched title nearby
+  const rawLower = html.toLowerCase();
+  const markupRes = [/_sellingprice[^>]*>[\s\S]{0,200}?<strong[^>]*>([\d,]+)<\/strong>/gi,
+                     /a-offscreen["']?>\s*(?:EGP|ج\.م)\s*([\d,]+)/gi];
+  for (const re of markupRes) { let mm;
+    while ((mm = re.exec(html)) !== null) {
+      const price = parsePrice(mm[1]);
+      if (!price || price < 20 || price > 500000) continue;
+      if (/iphone|laptop|rtx|macbook|playstation/.test(normTokens.join(" ")) && price < 5000) continue;
+      const win = rawLower.slice(Math.max(0, mm.index - 3000), mm.index + 500);
+      if (/\b(case|cover|charger|cable|protector|holder)\b|جراب|كفر|شاحن/.test(win.slice(-1200))) continue;
+      const hits = normTokens.filter(t => win.includes(t)).length;
+      if (normTokens.length && hits < Math.min(2, normTokens.length)) continue;
+      candidates.push({ price, hits, score: 5 + hits, at: mm.index });
+    } }
+  if (!candidates.length) return structuredSearchPrice(html, tokens, exclude);
+  const keptC = candidates.filter(c => !candidates.some(o =>
+    o !== c && o.price < c.price && c.price <= o.price * 1.6
+    && c.at > o.at && c.at - o.at < 60));
+  const pool = keptC.length ? keptC : candidates;
+  const topScore = Math.max(...pool.map(c => c.score));
+  const top = pool.filter(c => c.score === topScore).map(c => c.price).sort((a, b) => a - b);
+  // Among equally-matching candidates take the median, not the cheapest,
+  // so one fragment price cannot win the store.
+  return top[Math.floor(top.length / 4)]; // lower quartile: real base-model price, not bundle/max variant
+}
+function medianOf(nums) {
+  if (!nums.length) return null;
+  const s = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+// Iteratively drop implausible offers (<30% or >3x the median of the
+// others), worst first. Applies to the submitted link's price too.
+function filterOutlierOffers(offers) {
+  let kept = [...offers];
+  let excluded = 0;
+  while (kept.length >= 3) {
+    let worstIdx = -1, worstDev = 0;
+    for (let i = 0; i < kept.length; i++) {
+      const others = kept.filter((_, j) => j !== i).map(o => o.price);
+      const med = medianOf(others);
+      if (!med) continue;
+      const ratio = kept[i].price / med;
+      if (ratio < 0.3 || ratio > 3) {
+        const dev = Math.max(ratio, 1 / ratio);
+        if (dev > worstDev) { worstDev = dev; worstIdx = i; }
+      }
+    }
+    if (worstIdx < 0) break;
+    kept.splice(worstIdx, 1);
+    excluded++;
+  }
+  kept.sort((a, b) => a.price - b.price);
+  return { offers: kept, excluded };
+}
+
+// ---------------- proxy-0.12.9: /hunt title-matched results ----------------
+// A hunt price is only shown tied to a full product title + product link
+// whose title matches the hunted model (and capacity/variant when named).
+// A store price with no matching titled product is excluded and counted,
+// never shown as a bare store+price line (Muhammad, 2026-12-16: a 34,444
+// "iphone 15" line with no title was a different product).
+const HUNT_VARIANTS = ["pro max", "pro", "max", "plus", "ultra", "mini", "fe", "lite", "note", "fold", "flip"];
+function huntTitleMatches(title, name) {
+  const t = " " + normalizeText(cleanTitle(title)).replace(/[^a-z0-9\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ") + " ";
+  const q = " " + normalizeText(name).replace(/[^a-z0-9\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ") + " ";
+  if (/\b(case|cover|charger|cable|protector|holder|stand|adapter|strap|band|screen)\b|جراب|كفر|شاحن|كابل|حامل|واقي|اسكرينة/.test(t)) return false;
+  if (/\b(refurbished|used|renewed)\b|مستعمل|مجدد/.test(t) && !/refurbished|used|مستعمل/.test(q)) return false;
+  for (const tok of modelTokens(name)) {
+    const alias = TOKEN_ALIASES[tok];
+    const hit = t.includes(" " + tok + " ") || t.includes(" " + tok) && /\d$/.test(tok)
+      || (alias && t.includes(normalizeText(alias)));
+    if (!hit) return false;
+  }
+  // Variant named in the hunt must be in the title; a variant in the title
+  // that was not hunted (iPhone 15 Pro for "iphone 15") is another model.
+  for (const v of HUNT_VARIANTS) {
+    const inQ = q.includes(" " + v + " "), inT = t.includes(" " + v + " ");
+    if (inQ !== inT && (inQ || /iphone|galaxy|pixel|redmi|note/.test(q))) return false;
+  }
+  // Capacity named in the hunt (128, 256gb, 1tb...) must match the title.
+  const capQ = q.match(/\b(64|128|256|512|1024|1|2)\s*(gb|tb)?\b/g) || [];
+  const caps = capQ.map(x => x.replace(/\s+/g, "")).filter(x => /gb|tb/.test(x) || ["64","128","256","512"].includes(x));
+  for (const c of caps) {
+    const num = c.replace(/gb|tb/, "");
+    if (!new RegExp("\\b" + num + "\\s*(gb|tb|جيجا)").test(t) && !t.includes(" " + num + " ")) return false;
+  }
+  return true;
+}
+function huntPriceNear(chunk) {
+  const text = cleanText(chunk.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " "));
+  const lower = normalizeText(text);
+  const prices = [];
+  const res = [/([\d,]{2,}(?:\.\d{1,2})?)\s*(?:EGP|ج\.م|جنيه|\bLE\b)/gi, /(?:EGP|ج\.م|\bLE\b)\s*([\d,]{2,}(?:\.\d{1,2})?)/gi,
+               /data-price-amount=["']([\d.]+)["']/gi];
+  for (const re of res) {
+    let m;
+    while ((m = re.exec(re.source.startsWith("data-") ? chunk : text)) !== null) {
+      const price = parsePrice(m[1]);
+      if (!price || price < 20 || price > 500000) continue;
+      if (!re.source.startsWith("data-") && badSearchPriceContext(lower, m.index, m[0].length)) continue;
+      prices.push({ price, at: re.source.startsWith("data-") ? -1 : m.index });
+    }
+  }
+  if (!prices.length) return null;
+  // Only the first two prices belong to this card (sale + struck old, in
+  // either order); later prices are the next cards. Sale = lower of the
+  // two, unless the lower is a fragment (<40% of the higher).
+  prices.sort((a, b) => a.at - b.at);
+  const first = prices.slice(0, 2).map(x => x.price);
+  const hi = Math.max(...first), lo = Math.min(...first);
+  return lo >= hi * 0.4 ? lo : hi;
+}
+function extractHuntCandidates(html, searchUrl, name) {
+  if (!html) return [];
+  const out = [];
+  if (html.trim().startsWith("{")) {
+    try {
+      const j = JSON.parse(html);
+      for (const x of j?.resources?.results?.products || []) {
+        if (x.available === false || !(Number(x.price) > 0) || !x.title) continue;
+        let url = x.url || "";
+        try { url = new URL(url, searchUrl).href; } catch {}
+        out.push({ title: cleanTitle(x.title), price: Math.round(Number(x.price)), url });
+      }
+    } catch {}
+    return out.filter(c => huntTitleMatches(c.title, name));
+  }
+  const seen = new Set();
+  const anchorRe = /<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]{0,1200}?)<\/a>/gi;
+  let m;
+  while ((m = anchorRe.exec(html)) !== null) {
+    let url;
+    try { url = new URL(m[1].replace(/&amp;/g, "&"), searchUrl).href; } catch { continue; }
+    if (/\/search|catalogsearch|\?q=|\?s=|s\?k=|\/category|\/collections?\//i.test(url)) continue;
+    const inner = m[2];
+    const titleAttr = (m[0].match(/\btitle=["']([^"']{8,300})["']/i) || [])[1];
+    const alt = (inner.match(/<img[^>]+alt=["']([^"']{8,300})["']/i) || [])[1];
+    const title = pickTitle([titleAttr, alt, cleanText(inner)]);
+    if (!title || !huntTitleMatches(title, name)) continue;
+    const key = url.split("?")[0];
+    if (seen.has(key)) continue;
+    const price = huntPriceNear(html.slice(m.index, m.index + 3000));
+    if (!price) continue;
+    seen.add(key);
+    out.push({ title, price, url });
+  }
+  return out;
+}
+
+async function compareProduct(env, url, opts = {}) {
+  const html = await fetchPage(env, url);
+  const product = extractProduct(html, url);
+  if (!product || !isUsableTitle(product.title)) {
+    return { product, offers: [], excluded: 0, unusableTitle: true };
+  }
+  const tokens = modelTokens(product.title);
+  if (!tokens.length) return { product, offers: [], excluded: 0, unusableTitle: true };
+  // Query: model-number tokens first, then name tokens.
+  const queryTokens = [...tokens.filter(t => /\d/.test(t)), ...tokens.filter(t => !/\d/.test(t))].slice(0, 5);
+  const query = queryTokens.join(" ");
+  const rawOffers = [];
+  if (product.price) rawOffers.push({ store: product.store, price: product.price, url, submitted: true });
+  const healthy = await healthyStores(env);
+  const results = await Promise.all(STORE_SEARCH
+    .filter(([name]) => !healthy || healthy.has(name))
+    .filter(([name]) => name !== product.store && !(opts.storesOff || []).includes(name))
+    .map(async (entry) => {
+      const [name, make] = entry;
+      const page = await fetchStorePage(env, entry, query);
+      const price = searchPrice(page, tokens);
+      return price ? { store: name, price, url: make(query) } : null;
+    }));
+  for (const r of results) if (r) rawOffers.push(r);
+  let { offers, excluded } = filterOutlierOffers(rawOffers);
+  // A comparison price far from the submitted product's own price is a
+  // different product/variant, not a comparison (verified live: 25,000 vs
+  // 11,499 for the same phone).
+  if (product.price) {
+    const before = offers.length;
+    offers = offers.filter(o => o.submitted
+      || (o.price >= product.price * 0.6 && o.price <= product.price * 1.6));
+    excluded += before - offers.length;
+  }
+  return { product, offers, excluded, unusableTitle: false };
+}
+function median(nums) {
+  return medianOf(nums);
+}
+function compassReport(product, offers, excluded = 0) {
+  if (!offers.length) {
+    return `🧭 بوصلة الأسعار\n\n📦 ${product.title}\nالفحص فشل — مصدر الأسعار مش متاح حاليًا، جرّب بعد شوية`;
+  }
+  const lines = [`🧭 بوصلة الأسعار`, ``, `📦 ${product.title}`];
+  if (product.rating) lines.push(`⭐ التقييم: ${product.rating}`);
+  lines.push(``, `الأسعار من الأرخص للأغلى:`);
+  offers.forEach((o, i) => lines.push(`${i + 1}. ${o.store}: ${o.price.toLocaleString("en-US")} ج.م${o.submitted ? " (رابطك)" : ""}`));
+  const med = median(offers.map(o => o.price));
+  if (med) lines.push(``, `📊 وسيط السوق: ${Math.round(med).toLocaleString("en-US")} ج.م`);
+  if (excluded > 0) lines.push(`ℹ️ استبعدنا ${excluded} سعر غير مؤكد كان بعيد جدًا عن باقي الأسعار.`);
+  const submittedKept = offers.some(o => o.submitted);
+  if (submittedKept && product.oldPrice && med && product.oldPrice > med * 1.3) {
+    lines.push(`⚠️ خد بالك: السعر المشطوب (${product.oldPrice.toLocaleString("en-US")} ج.م) أعلى بكتير من وسيط السوق، فالخصم المعلن مبالغ فيه غالبًا.`);
+  } else if (submittedKept && product.oldPrice && product.price) {
+    lines.push(`🏷️ قبل الخصم: ${product.oldPrice.toLocaleString("en-US")} ج.م — توفير ${(product.oldPrice - product.price).toLocaleString("en-US")} ج.م`);
+  }
+  if (product.outOfStock) lines.push(`📭 المنتج غير متوفر في رابطك${offers.length ? "، لكنه موجود في المتاجر اللي فوق." : "."}`);
+  lines.push(``, `السعر وقت الفحص — ممكن يختلف في المتجر حسب حسابك وموقعك.`);
+  return lines.join("\n");
+}
+
+
+// ---------------- proxy-0.6.0: photo deal card (screenshot format) ----------------
+// 🎯 عرض حقيقي على نون (-14%)!
+// 📦 <linked title>
+// 💰 الآن: 60,444 ج.م (بدلاً من 70,400 • وفر 9,956 ج.م)
+// 🚀 نون إكسبريس • بائع مستقل
+// <blockquote>قارن: تو بي (63,599) • كمبيوساينس (64,999)</blockquote>
+// Buttons: فتح العرض / تتبع المنتج (+ تجاهل in the Radar bot).
+// A discount is only claimed when an old price was actually read, and
+// «حقيقي» only when no compared store is cheaper.
+function escHtml(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+function hashKey(s) {
+  let h = 5381;
+  const str = String(s || "");
+  for (let i = 0; i < str.length; i++) h = ((h << 5) + h + str.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+function discountPct(product) {
+  if (!product || !product.price || !product.oldPrice || product.oldPrice <= product.price) return 0;
+  return Math.round((1 - product.price / product.oldPrice) * 100);
+}
+function dealHeadline(product, offers = []) {
+  const store = product.store || "المتجر";
+  const pct = discountPct(product);
+  const others = offers.filter(o => !o.submitted);
+  const cheaperElsewhere = product.price && others.some(o => o.price < product.price);
+  if (product.outOfStock) return `📭 غير متوفر على ${store} دلوقتي`;
+  if (pct >= 50 && !cheaperElsewhere) return `🔥 عرض لا يُفوّت على ${store} (-${pct}%)!`;
+  if (pct >= 30 && !cheaperElsewhere) return `🎯 عرض قوي على ${store} (-${pct}%)!`;
+  if (pct > 0 && !cheaperElsewhere) return `🎯 عرض حقيقي على ${store} (-${pct}%)!`;
+  if (pct > 0) return `🏷️ خصم على ${store} (-${pct}%) — وفيه أرخص في المقارنة تحت`;
+  if (product.price && !cheaperElsewhere && others.length) return `🎯 أرخص سعر لقيناه على ${store}`;
+  return `📦 ${store}`;
+}
+function dealCaption(product, offers = [], opts = {}) {
+  const detailed = opts.detailed !== false;
+  const lines = [escHtml(opts.headline || dealHeadline(product, offers))];
+  const title = escHtml(product.title || product.url);
+  lines.push(`📦 <a href="${escHtml(product.url)}">${title}</a>`);
+  if (product.price) {
+    const save = product.oldPrice && product.oldPrice > product.price
+      ? ` (بدلاً من <s>${fmt(product.oldPrice)}</s> • وفر ${fmt(product.oldPrice - product.price)} ج.م)` : "";
+    lines.push(`💰 الآن: <b>${fmt(product.price)} ج.م</b>${save}`);
+  } else {
+    lines.push(`💰 السعر: لسه هيتأكد من المتجر`);
+  }
+  if (!detailed) return lines.join("\n");
+  const meta = [
+    product.express ? "🚀 نون إكسبريس" : product.prime ? "🚀 Prime" : "",
+    product.seller ? escHtml(product.seller) : "",
+    product.used ? "♻️ مستعمل/Resale" : "",
+    product.rating ? `⭐ ${product.rating}${product.reviewCount ? ` (${fmt(product.reviewCount)} تقييم)` : ""}` : "",
+    product.outOfStock ? "📭 غير متوفر" : product.inStock ? "✅ متوفر" : "",
+  ].filter(Boolean);
+  if (meta.length) lines.push(meta.join(" • "));
+  const others = offers.filter(o => !o.submitted).slice(0, 3);
+  if (others.length) {
+    lines.push(`<blockquote>قارن: ${others.map(o => `${escHtml(o.store)} (${fmt(o.price)})`).join(" • ")}</blockquote>`);
+  }
+  const med = offers.length ? median(offers.map(o => o.price)) : null;
+  if (med && product.oldPrice && product.oldPrice > med * 1.3 && offers.some(o => o.submitted)) {
+    lines.push(`⚠️ السعر المشطوب أعلى بكتير من وسيط السوق (${fmt(Math.round(med))} ج.م)، فالخصم المعلن مبالغ فيه غالبًا.`);
+  } else if (med && offers.length >= 3) {
+    lines.push(`📊 وسيط السوق: ${fmt(Math.round(med))} ج.م`);
+  }
+  if (opts.excluded > 0) lines.push(`ℹ️ استبعدنا ${opts.excluded} سعر غير مؤكد كان بعيد جدًا عن باقي الأسعار.`);
+  if (offers.length === 1 && offers.some(o => o.submitted))
+    lines.push("ℹ️ متاح في متجر واحد دلوقتي حسب فحصنا.");
+  if (opts.bankNote) lines.push(escHtml(opts.bankNote));
+  if (opts.note) lines.push(escHtml(opts.note));
+  return lines.join("\n");
+}
+function dealButtons(product, opts = {}) {
+  let openUrl = product.url;
+  if (AMAZON_TAG && /amazon\.eg/.test(openUrl) && !/[?&]tag=/.test(openUrl))
+    openUrl += (openUrl.includes("?") ? "&" : "?") + "tag=" + encodeURIComponent(AMAZON_TAG);
+  const row = [{ text: "🛒 فتح العرض", url: openUrl }];
+  if (opts.track !== false) row.push({ text: "📌 تتبع المنتج", url: trackerDeepLink(product.url) });
+  const kb = [row];
+  if (opts.ignoreKey) kb.push([{ text: "🚫 تجاهل المنتج ده", callback_data: `r:ignore:${opts.ignoreKey}` }]);
+  return { inline_keyboard: kb };
+}
+// Photo card when the product image was read; plain HTML message otherwise,
+// and a text fallback if Telegram rejects the photo URL.
+async function sendDealCard(token, chatId, product, offers = [], opts = {}) {
+  const caption = dealCaption(product, offers, opts);
+  const reply_markup = dealButtons(product, opts);
+  if (product.image) {
+    const r = await tg(token, "sendPhoto", {
+      chat_id: chatId, photo: product.image, caption, parse_mode: "HTML", reply_markup,
+    });
+    if (r && r.ok) return r;
+  }
+  return tg(token, "sendMessage", {
+    chat_id: chatId, text: caption, parse_mode: "HTML",
+    disable_web_page_preview: true, reply_markup,
+  });
+}
+async function sendItemCard(token, chatId, it, i) {
+  const card = itemCard(it, i);
+  if (it.image) {
+    const r = await tg(token, "sendPhoto", {
+      chat_id: chatId, photo: it.image, caption: card.text, reply_markup: card.reply_markup,
+    });
+    if (r && r.ok) return r;
+  }
+  return send(token, chatId, card);
+}
+
+// ---------------- Phase proxy-0.5.0: scheduled engine + real radar scan ----------------
+const CATEGORY_QUERIES = [
+  "موبايلات", "لابتوب", "بلايستيشن", "تلفزيون", "تلاجة", "خلاط", "كنبة", "شامبو",
+  "فيتامين", "حفاضات أطفال", "تيشيرت رجالي", "فستان حريمي", "كوتشي", "ساعة ذكية",
+  "عطر", "أكل قطط", "زيت طبخ", "دمبل", "إكسسوارات سيارة", "لعبة أطفال",
+];
+const fmt = n => Number(n).toLocaleString("en-US");
+function nowCairo() {
+  return new Date().toLocaleString("sv-SE", { timeZone: "Africa/Cairo" }).slice(0, 16);
+}
+// Keyword operators, minimal: + links terms, / alternatives, comma = separate
+// searches, -term excludes results whose context contains the term.
+function parseKeywordSpecs(keywords) {
+  const specs = [];
+  for (const kw of keywords || []) {
+    for (const part of String(kw).split(/[,،]/)) {
+      const exclude = [];
+      const words = [];
+      for (const tok of part.replace(/\+/g, " ").split(/\s+/)) {
+        if (!tok) continue;
+        if (tok.startsWith("-") && tok.length > 1) exclude.push(tok.slice(1).toLowerCase());
+        else words.push(tok.replace(/\//g, " "));
+      }
+      const term = words.join(" ").replace(/\s+/g, " ").trim();
+      if (term) specs.push({ term, exclude });
+    }
+  }
+  return specs;
+}
+function radarTerms(u) {
+  if (u.keywords && u.keywords.length) return parseKeywordSpecs(u.keywords);
+  return (u.categories || []).map(i => ({ term: CATEGORY_QUERIES[i], exclude: [] })).filter(s => s.term);
+}
+async function healthyStores(env) {
+  try {
+    const h = JSON.parse(await env.DATA.get("health:stores")) || {};
+    return new Set(Object.entries(h).filter(([, v]) => v.status === "ok").map(([k]) => k));
+  } catch { return null; }
+}
+async function searchTerm(env, spec, u = null) {
+  const tokens = modelTokens(spec.term);
+  const found = [];
+  const healthy = await healthyStores(env);
+  await Promise.all(STORE_SEARCH
+    .filter(([store]) => !healthy || healthy.has(store))
+    .filter(([store]) => !u || !(u.storesOff || []).includes(store))
+    .map(async (entry) => {
+    const [store, make] = entry;
+    const page = await fetchStorePage(env, entry, spec.term);
+    const price = searchPrice(page, tokens.length ? tokens : [spec.term.toLowerCase()], spec.exclude);
+    if (price) found.push({ store, price, url: make(spec.term) });
+  }));
+  return filterOutlierOffers(found).offers;
+}
+function parseQuiet(quiet) {
+  const m = String(quiet || "").trim().match(/^(\d{1,2})\s*-\s*(\d{1,2})$/);
+  if (!m) return null;
+  const start = +m[1], end = +m[2];
+  if (start > 23 || end > 23) return null;
+  return { start, end };
+}
+function cairoHour(date = new Date()) {
+  return parseInt(new Intl.DateTimeFormat("en-GB", { timeZone: "Africa/Cairo", hour: "numeric", hour12: false }).format(date), 10) % 24;
+}
+function isQuiet(quiet, date = new Date()) {
+  const q = parseQuiet(quiet);
+  if (!q || q.start === q.end) return false;
+  const h = cairoHour(date);
+  return q.start < q.end ? (h >= q.start && h < q.end) : (h >= q.start || h < q.end);
+}
+// One alert per product: after alerting, stay silent until the condition
+// fully clears (price back above target/threshold, or out of stock again),
+// which re-arms the next alert. Quiet hours are handled by the scheduler
+// skipping the user entirely, so no alert is consumed during quiet hours.
+function alertDecision(item, price, kind) {
+  if (!kind) return false;
+  return !item.lastAlertKind;
+}
+function rearmAlert(item, kind) {
+  if (!kind) { item.lastAlertKind = null; item.lastAlertPrice = null; }
+}
+function applyPrice(it, p) {
+  it.lastCheckedAt = Date.now();
+  if (!p) return;
+  if (p.title && (!it.title || /^منتج .+ \(.+\)$/.test(it.title))) it.title = p.title;
+  for (const k of ["image", "rating", "reviewCount", "seller", "express", "prime", "used", "oldPrice", "bankDiscounts"]) {
+    if (p[k]) it[k] = p[k];
+  }
+  if (p.price) {
+    if (!it.addedPrice) it.addedPrice = p.price;
+    it.prevPrice = it.price || null;
+    it.price = p.price;
+    it.low = it.low ? Math.min(it.low, p.price) : p.price;
+    it.high = it.high ? Math.max(it.high, p.price) : p.price;
+    it.history = [...(it.history || []), { at: nowCairo(), price: p.price }].slice(-50);
+  }
+  it.outOfStock = p.outOfStock;
+}
+function trackerDeepLink(url) {
+  const amz = String(url || "").match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
+  if (amz) return `https://t.me/Safa_Tracker_bot?start=amz_${amz[1].toUpperCase()}`;
+  const noon = String(url || "").match(/noon\.com\/[^?#]*\/([A-Z]{1,3}\d{6,}[A-Z]?)\/p\//i);
+  if (noon) return `https://t.me/Safa_Tracker_bot?start=noon_${noon[1].toUpperCase()}`;
+  return "https://t.me/Safa_Tracker_bot";
+}
+
+
+// ---------------- proxy-0.7.0: real filters, discovery, chart ----------------
+function passesFilters(u, product) {
+  const f = u.filters || {};
+  const pct = discountPct(product);
+  if (f.bypass70 && pct >= 70) return { ok: true };
+  if (u.maxPrice && product.price && product.price > u.maxPrice)
+    return { ok: false, reason: `فوق أقصى سعر حددته (${fmt(u.maxPrice)} ج.م)` };
+  if (u.minSaving && product.oldPrice && product.price && (product.oldPrice - product.price) < u.minSaving)
+    return { ok: false, reason: `التوفير أقل من ${fmt(u.minSaving)} ج.م` };
+  if (u.minRating && (!product.rating || product.rating < u.minRating))
+    return { ok: false, reason: `التقييم أقل من ${u.minRating} ⭐` };
+  if (f.instock && product.outOfStock)
+    return { ok: false, reason: "غير متوفر وفلتر المتوفر فقط شغال" };
+  if (f.prime && !product.prime && !product.express)
+    return { ok: false, reason: "مش Prime/Express" };
+  if (product.used && !f.used)
+    return { ok: false, reason: "مستعمل/Resale وفلتر المستعمل مقفول" };
+  if (f.trusted) {
+    const seller = (product.seller || "").toLowerCase();
+    const trusted = product.express || product.prime
+      || /amazon|noon|official|رسمي|أمازون|نون/.test(seller)
+      || seller === (product.store || "").toLowerCase();
+    if (!trusted) return { ok: false, reason: "البائع مش موثوق حسب فلترك" };
+  }
+  if ((u.storesOff || []).includes(product.store))
+    return { ok: false, reason: `متجر ${product.store} مقفول في فلاترك` };
+  // Sizes: only when the title itself carries a size and none is the user's.
+  if ((u.sizes || []).length && product.title) {
+    const found = SIZES.filter(sz => new RegExp(`(^|[^A-Z0-9])${sz}([^A-Z0-9]|$)`, "i").test(product.title));
+    const mine = (u.sizes || []).map(i => SIZES[i]);
+    if (found.length && !found.some(sz => mine.includes(sz)))
+      return { ok: false, reason: `المقاس (${found.join("/")}) مش من مقاساتك` };
+  }
+  return { ok: true };
+}
+// Real deal discovery for a category/keyword: candidates with a proven
+// struck-through price from Amazon search, re-verified on the product page
+// with a cross-store comparison before any card is sent.
+async function discoverDeal(env, u, spec) {
+  const sources = [];
+  if (!(u.storesOff || []).includes("أمازون مصر"))
+    sources.push({ make: STORE_SEARCH[0][1], extract: extractAmazonSearchCandidates });
+  if (!(u.storesOff || []).includes("نون مصر"))
+    sources.push({ make: STORE_SEARCH[1][1], extract: extractNoonSearchCandidates });
+  let filteredReason = null;
+  for (const source of sources) {
+    const html = await fetchPage(env, source.make(spec.term));
+    const candidates = source.extract(html)
+      .filter(c => c.pct >= (u.discount || 0))
+      .filter(c => !u.maxPrice || c.price <= u.maxPrice)
+      .filter(c => !u.minSaving || (c.oldPrice - c.price) >= u.minSaving)
+      .filter(c => !(spec.exclude || []).some(x => normalizeText(c.title).includes(normalizeText(x))))
+      .filter(c => !(u.ignored || []).some(t => normalizeText(c.title) === normalizeText(t)));
+    for (const cand of candidates.slice(0, 3)) {
+      const seen = (u.seenDeals || {})[`deal:${cand.asin}`];
+      if (seen && Date.now() - seen.at < 7 * 86400000 && cand.price > seen.price * 0.97) continue;
+      const { product, offers, excluded, unusableTitle } =
+        await compareProduct(env, cand.url, { storesOff: u.storesOff });
+      if (unusableTitle || !product || !product.price) continue;
+      if (Math.abs(product.price - cand.price) / cand.price > 0.25) continue;
+      // The search page's struck-through price is proven evidence when the
+      // product page itself does not expose an old price.
+      if (!product.oldPrice && cand.oldPrice > product.price) product.oldPrice = cand.oldPrice;
+      if (!product.image && cand.image) product.image = cand.image;
+      if (discountPct(product) < (u.discount || 0)) { filteredReason = `الخصم المتأكد منه أقل من ${u.discount}%`; continue; }
+      const pass = passesFilters(u, product);
+      if (!pass.ok) { filteredReason = pass.reason; continue; }
+      return { status: "deal", product, offers, excluded, asin: cand.asin };
+    }
+  }
+  return { status: filteredReason ? "filtered" : "none", reason: filteredReason };
+}
+function historyChart(it) {
+  const hist = (it.history || []).filter(h => h.price);
+  if (!hist.length) return "لسه مفيش فحوص مسجلة.";
+  const prices = hist.map(h => h.price);
+  const min = Math.min(...prices), max = Math.max(...prices);
+  const avg = Math.round(prices.reduce((a, b) => a + b, 0) / prices.length);
+  const blocks = "▁▂▃▄▅▆▇█";
+  const spark = hist.slice(-30).map(h =>
+    blocks[max === min ? 3 : Math.round((h.price - min) / (max - min) * 7)]).join("");
+  const bars = hist.slice(-10).map(h => {
+    const n = max === min ? 10 : Math.max(1, Math.round((h.price - min) / (max - min) * 14) + 1);
+    return `${h.at.slice(5)} ${"█".repeat(n)} ${fmt(h.price)}`;
+  }).join("\n");
+  const first = prices[0], last = prices[prices.length - 1];
+  const change = first !== last
+    ? `\nالتغير من أول قراءة: ${last < first ? "نزل" : "زاد"} ${Math.abs(Math.round((1 - last / first) * 100))}% (${fmt(first)} ← ${fmt(last)} ج.م)` : "";
+  return `📈 سجل ${it.title || it.url}\nاتضاف: ${it.addedAt}\nالحالي: ${it.price ? fmt(it.price) + " ج.م" : "لسه هيتفحص"}\nأقل سعر: ${fmt(min)} ج.م — أعلى سعر: ${fmt(max)} ج.م\nالمتوسط (${hist.length} فحص): ${fmt(avg)} ج.م${change}\n\n${spark}\n${bars}`;
+}
+function canonicalRef(url) {
+  const amz = String(url || "").match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
+  if (amz) return `amz_${amz[1].toUpperCase()}`;
+  const noon = String(url || "").match(/noon\.com\/[^?#]*\/([A-Z]{1,3}\d{6,}[A-Z]?)\/p\//i);
+  if (noon) return `noon_${noon[1].toUpperCase()}`;
+  return `url_${hashKey(String(url || "").split(/[?#]/)[0])}`;
+}
+
+
+function extractNoonSearchCandidates(html) {
+  if (!html) return [];
+  const out = [];
+  const seen = new Set();
+  const re = /_sellingPrice_[^"]*"[^>]*>[\s\S]{0,300}?_amount_[^"]*">([\d,]+)<\/strong>[\s\S]{0,600}?_oldPrice_[^"]*">([\d,]+)</g;
+  let m;
+  while ((m = re.exec(html)) !== null) {
+    const price = parsePrice(m[1]), oldPrice = parsePrice(m[2]);
+    if (!price || !oldPrice || oldPrice <= price) continue;
+    const pct = Math.round((1 - price / oldPrice) * 100);
+    if (pct < 5) continue;
+    const before = html.slice(Math.max(0, m.index - 8000), m.index);
+    const urls = [...before.matchAll(/href=["']([^"']*\/([A-Z]\d{8}V)\/p\/[^"']*)["']/g)];
+    if (!urls.length) continue;
+    const last = urls[urls.length - 1];
+    const sku = last[2];
+    if (seen.has(sku)) continue;
+    seen.add(sku);
+    const alts = [...before.matchAll(/<img[^>]+alt=["']([^"']{10,300})["']/g)];
+    const title = alts.length ? cleanTitle(alts[alts.length - 1][1]) : null;
+    if (!isUsableTitle(title)) continue;
+    const imgs = [...before.matchAll(/src=["'](https:\/\/f\.nooncdn\.com[^"']+)["']/g)];
+    out.push({ asin: sku, title, price, oldPrice, pct,
+      image: validImage(imgs.length ? imgs[imgs.length - 1][1] : null),
+      url: `https://www.noon.com/egypt-ar/x/${sku}/p/` });
+  }
+  return out.sort((a, b) => b.pct - a.pct);
+}
+
+// ---------------- Handlers ----------------
+async function send(token, chatId, screen, extra = {}) {
+  return tg(token, "sendMessage", { chat_id: chatId, text: screen.text, reply_markup: screen.reply_markup, ...extra });
+}
+async function edit(token, chatId, msgId, screen) {
+  const r = await tg(token, "editMessageText", { chat_id: chatId, message_id: msgId, text: screen.text, reply_markup: screen.reply_markup });
+  if (r.ok) return;
+  // Photo cards carry their text as a caption instead.
+  const c = await tg(token, "editMessageCaption", { chat_id: chatId, message_id: msgId, caption: screen.text, reply_markup: screen.reply_markup });
+  if (!c.ok) await send(token, chatId, screen);
+}
+
+async function radarCallback(env, token, cq, u, uid) {
+  const chatId = cq.message.chat.id, msgId = cq.message.message_id, d = cq.data;
+  const show = s => edit(token, chatId, msgId, s);
+  if (d === "r:panel") return show(radarPanel(u));
+  if (d === "r:adv") { u.advanced = !u.advanced; return show(radarPanel(u)); }
+  if (d === "r:lang") { u.lang = u.lang === "ar" ? "en" : "ar"; return show(radarPanel(u)); }
+  if (d === "r:auto") { u.auto = !u.auto; return show(radarPanel(u)); }
+  if (d === "r:cats") return show(catsScreen(u, "r:"));
+  if (d === "r:discount") return show(discountScreen(u));
+  if (d === "r:kw") return show(keywordsScreen(u));
+  if (d === "r:timer") return show(timerScreen(u));
+  if (d === "r:filters") return show(filtersScreen(u));
+  if (d === "r:mydata") return show(myDataScreen(u));
+  if (d.startsWith("r:cat:")) { const i = +d.slice(6); u.categories = u.categories.includes(i) ? u.categories.filter(x => x !== i) : [...u.categories, i]; return show(catsScreen(u, "r:")); }
+  if (d === "r:catall") { u.categories = CATEGORIES.map((_, i) => i); return show(catsScreen(u, "r:")); }
+  if (d === "r:catnone") { u.categories = []; return show(catsScreen(u, "r:")); }
+  if (d.startsWith("r:disc:")) {
+    const v = d.slice(7);
+    if (v === "custom") { u.awaiting = "discount"; return send(token, chatId, { text: "ابعت أقل نسبة خصم كرقم من 1 إلى 95، مثال: 35" }); }
+    u.discount = +v; return show(discountScreen(u));
+  }
+  if (d === "r:kwadd") { u.awaiting = "keyword"; return send(token, chatId, { text: "ابعت الكلمة أو الصيغة، مثال: Anker+سماعات -سلكية" }); }
+  if (d === "r:kwclear") { u.keywords = []; return show(keywordsScreen(u)); }
+  if (d.startsWith("r:timer:")) { u.timer = d.slice(8); u.auto = u.timer !== "off"; return show(timerScreen(u)); }
+  if (d === "r:turbo") { u.turbo = !u.turbo; return show(timerScreen(u)); }
+  if (d === "r:scancancel") {
+    if (env.DATA) await env.DATA.put(`cancel:radar:${uid}`, String(Date.now()), { expirationTtl: 300 });
+    return send(token, chatId, { text: "⏹️ هيتلغي الفحص عند أول نقطة توقف." });
+  }
+  if (d === "r:quiet") { u.awaiting = "quiet"; return send(token, chatId, { text: "ابعت ساعات الهدوء بصيغة 23-8 (من 11 بالليل لـ8 الصبح)، أو ابعت «إلغاء» لمسحها." }); }
+  if (d === "r:detailed") { u.filters.detailed = !u.filters.detailed; return show(timerScreen(u)); }
+  if (d.startsWith("r:f:")) { const k = d.slice(4); u.filters[k] = !u.filters[k]; return show(filtersScreen(u)); }
+  if (d === "r:stores") return show(storesScreen(u));
+  if (d.startsWith("r:store:")) {
+    const name = STORE_SEARCH[+d.slice(8)]?.[0];
+    if (name) u.storesOff = (u.storesOff || []).includes(name)
+      ? u.storesOff.filter(x => x !== name) : [...(u.storesOff || []), name];
+    return show(storesScreen(u));
+  }
+  if (d === "r:rating") {
+    const steps = [0, 3.5, 4, 4.5];
+    u.minRating = steps[(steps.indexOf(u.minRating || 0) + 1) % steps.length];
+    return show(filtersScreen(u));
+  }
+  if (d === "r:minsaving") { u.awaiting = "minsaving"; return send(token, chatId, { text: "ابعت أقل توفير بالجنيه، مثال: 200 (0 لإلغاء الحد)" }); }
+  if (d === "r:maxprice") { u.awaiting = "maxprice"; return send(token, chatId, { text: "ابعت أقصى سعر بالجنيه، مثال: 5000 (0 لإلغاء الحد)" }); }
+  if (d === "r:ignored") return send(token, chatId, { text: u.ignored.length ? `🚫 المتجاهل:\n${u.ignored.join("\n")}` : "قائمة التجاهل فاضية." });
+  if (d.startsWith("r:bank:")) { const i = +d.slice(7); u.banks = u.banks.includes(i) ? u.banks.filter(x => x !== i) : [...u.banks, i]; return show(myDataScreen(u)); }
+  if (d.startsWith("r:size:")) { const i = +d.slice(7); u.sizes = u.sizes.includes(i) ? u.sizes.filter(x => x !== i) : [...u.sizes, i]; return show(myDataScreen(u)); }
+  if (d === "r:stats") return send(token, chatId, { text: `📊 إحصائياتي\nصفقات وصلتك: ${u.sent}\nإجمالي توفير محتمل: ${u.savedTotal} ج.م\nأقسام: ${u.categories.length} — كلمات: ${u.keywords.length} — متجاهل: ${u.ignored.length}\nآخر فحص: ${u.lastScan || "لسه مفيش"}` });
+  if (d.startsWith("r:ignore:")) {
+    const key = d.slice(9);
+    const known = (u.ignoredCards || {})[key];
+    if (known && !u.ignored.includes(known)) u.ignored.push(known);
+    if (u.ignoredCards) delete u.ignoredCards[key];
+    return send(token, chatId, { text: `🚫 اتجاهل${known ? `: ${known}` : ""}\nمش هيوصلك تاني في عروض الرادار. قائمة التجاهل في الفلاتر والجودة.` });
+  }
+  if (d === "r:link") { u.awaiting = "links"; return send(token, chatId, { text: "🔗 ابعت من رابط لحد 15 رابط منتج، كل رابط في سطر، وأنا أقارن الأسعار بين المتاجر." }); }
+  if (d === "r:scan") return radarScan(env, token, chatId, u, uid);
+  // onboarding
+  if (d.startsWith("r:ob:cat:")) { const i = +d.slice(9); u.categories = u.categories.includes(i) ? u.categories.filter(x => x !== i) : [...u.categories, i]; return show(onboarding(u)); }
+  if (d === "r:ob:catall") { u.categories = CATEGORIES.map((_, i) => i); return show(onboarding(u)); }
+  if (d === "r:ob:catnone") { u.categories = []; return show(onboarding(u)); }
+  if (d === "r:ob2") { u.step = 1; return show(onboarding(u)); }
+  if (d.startsWith("r:obmode:")) { u.auto = d.endsWith("auto"); return show(onboarding(u)); }
+  if (d.startsWith("r:obdisc:")) { u.discount = +d.slice(9); return show(onboarding(u)); }
+  if (d === "r:ob3") { u.step = 2; return show(onboarding(u)); }
+  if (d.startsWith("r:obbank:")) { const i = +d.slice(9); u.banks = u.banks.includes(i) ? u.banks.filter(x => x !== i) : [...u.banks, i]; return show(onboarding(u)); }
+  if (d.startsWith("r:obsize:")) { const i = +d.slice(9); u.sizes = u.sizes.includes(i) ? u.sizes.filter(x => x !== i) : [...u.sizes, i]; return show(onboarding(u)); }
+  if (d === "r:obdone") {
+    u.onboarded = true; u.step = 0;
+    await send(token, chatId, { text: "✅ الإعداد خلص. ابعت رابط منتج لمقارنة سعره، أو افحص العروض من القائمة تحت.", reply_markup: radarKeyboard() });
+    return show(radarPanel(u));
+  }
+}
+async function radarScan(env, token, chatId, u, uid = null) {
+  const scanStart = Date.now();
+  const specs = radarTerms(u).slice(0, u.turbo ? 3 : 2);
+  if (!specs.length) {
+    return send(token, chatId, { text: "🔍 لسه مخترتش أقسام ولا كلمات. افتح لوحة التحكم واختار قسم أو ضيف كلمة بحث، وبعدين افحص تاني." });
+  }
+  const storesOn = STORE_SEARCH.length - (u.storesOff || []).length;
+  await send(token, chatId, { text: `🔍 بفحص دلوقتي${u.turbo ? " ⚡ تيربو" : ""}: ${specs.map(s => `«${s.term}»`).join(" و")} في ${storesOn} متاجر...`,
+    reply_markup: { inline_keyboard: [[btn("⏹️ إلغاء الفحص", "r:scancancel")]] } });
+  let sentNow = 0;
+  for (const spec of specs) {
+    if (uid && env.DATA) {
+      const cancelAt = Number(await env.DATA.get(`cancel:radar:${uid}`)) || 0;
+      if (cancelAt > scanStart) {
+        u.lastScan = nowCairo();
+        return send(token, chatId, { text: `⏹️ اتلغى الفحص. بعتلك ${sentNow} نتيجة قبل الإلغاء.` });
+      }
+    }
+    // 1) Real deal card: proven discount, verified on the product page.
+    const found = await discoverDeal(env, u, spec);
+    if (found.status === "deal") {
+      const { product, offers, excluded, asin } = found;
+      const ignoreKey = hashKey(product.url + "|" + product.title);
+      u.ignoredCards = u.ignoredCards || {};
+      u.ignoredCards[ignoreKey] = product.title;
+      const r = await sendDealCard(token, chatId, product, offers,
+        { detailed: u.filters.detailed, excluded, ignoreKey, note: `🛰️ من فحص «${spec.term}»` });
+      if (r && r.ok) {
+        sentNow++;
+        u.seenDeals = u.seenDeals || {};
+        u.seenDeals[`deal:${asin}`] = { price: product.price, at: Date.now() };
+        if (product.oldPrice > product.price) u.savedTotal += product.oldPrice - product.price;
+      }
+      continue;
+    }
+    if (found.status === "filtered") {
+      await send(token, chatId, { text: `🔍 «${spec.term}»: لقيت عروض بس بره فلاترك (${found.reason}). عدّل الفلاتر من لوحة التحكم لو عايزها توصلك.` });
+      continue;
+    }
+    // 2) Fallback: cheapest price for the term across all enabled stores.
+    const prices = await searchTerm(env, spec, u);
+    if (!prices.length) {
+      await send(token, chatId, { text: `🔍 «${spec.term}»: الفحص فشل — مصدر الأسعار مش متاح حاليًا، جرّب بعد شوية` });
+      continue;
+    }
+    const cheapest = prices[0];
+    if (u.maxPrice && cheapest.price > u.maxPrice) {
+      await send(token, chatId, { text: `🔍 «${spec.term}»: أرخص سعر لقيناه ${fmt(cheapest.price)} ج.م في ${cheapest.store}، وده فوق أقصى سعر حددته (${fmt(u.maxPrice)} ج.م).` });
+      continue;
+    }
+    const lines = prices.map((f, i) => `${i + 1}. ${f.store}: ${fmt(f.price)} ج.م`);
+    const r = await send(token, chatId, {
+      text: `🛰️ أرخص سعر لقيناه لـ«${spec.term}»: ${fmt(cheapest.price)} ج.م في ${cheapest.store}\n\nالأسعار اللي لقيناها:\n${lines.join("\n")}\n\nالسعر وقت الفحص — ممكن يختلف في المتجر حسب حسابك وموقعك.`,
+      reply_markup: { inline_keyboard: [[{ text: "🛒 فتح نتائج الأرخص", url: cheapest.url }]] },
+    });
+    if (r && r.ok) sentNow++;
+  }
+  u.sent += sentNow;
+  u.lastScan = nowCairo();
+  await send(token, chatId, { text: `خلص الفحص ✅ بعتلك ${sentNow} نتيجة.` });
+}
+
+async function trackerCallback(env, token, cq, u) {
+  const chatId = cq.message.chat.id, msgId = cq.message.message_id, d = cq.data;
+  const show = s => edit(token, chatId, msgId, s);
+  if (d === "t:panel") return show(trackerPanel(u));
+  if (d === "t:adv") { u.advanced = !u.advanced; return show(trackerPanel(u)); }
+  if (d === "t:pauseall") { u.pausedAll = !u.pausedAll; return show(trackerPanel(u)); }
+  if (d === "t:detailed") { u.detailed = !u.detailed; return show(trackerPanel(u)); }
+  if (d === "t:lang") { u.lang = u.lang === "ar" ? "en" : "ar"; return show(trackerPanel(u)); }
+  if (d === "t:add") { u.awaiting = "addlinks"; return send(token, chatId, { text: "➕ ابعت رابط منتج من أمازون مصر أو نون مصر، وتقدر تبعت لحد 10 روابط مرة واحدة، كل رابط في سطر." }); }
+  if (d === "t:list") {
+    if (!u.items.length) return send(token, chatId, { text: "📦 لسه مفيش منتجات متتبعة. دوس «إضافة منتج» وابعت رابط." });
+    for (let i = 0; i < u.items.length; i++) await sendItemCard(token, chatId, u.items[i], i);
+    return;
+  }
+  if (d === "t:check") {
+    u.checks++;
+    if (!env.SCRAPE_DO_TOKEN && !env.BOT_PROXY) return send(token, chatId, { text: "⚠️ مصدر جلب الأسعار لسه مش مربوط. ضيف سر SCRAPE_DO_TOKEN في إعدادات الـWorker وأنا أكمل." });
+    await send(token, chatId, { text: `🔄 بفحص ${u.items.length} منتج دلوقتي...` });
+    for (const it of u.items) {
+      const html = await fetchPage(env, it.url);
+      applyPrice(it, extractProduct(html, it.url));
+    }
+    if (!u.items.length) return send(token, chatId, { text: "خلص الفحص ✅ لسه مفيش منتجات متتبعة." });
+    for (let i = 0; i < u.items.length; i++) await sendItemCard(token, chatId, u.items[i], i);
+    return;
+  }
+  if (d === "t:percent") {
+    const kb = rows([3, 5, 10, 15, 20, 30].map(v => btn(`${u.percent === v ? "✅" : ""} ${v}%`, `t:pctall:${v}`)), 3);
+    kb.push([btn("⬅️ رجوع", "t:panel")]);
+    return show({ text: `📉 نسبة النزول الافتراضية للتنبيه: ${u.percent}%`, reply_markup: { inline_keyboard: kb } });
+  }
+  if (d.startsWith("t:pctall:")) { u.percent = +d.slice(9); return show(trackerPanel(u)); }
+  if (d === "t:quiet") { u.awaiting = "quiet"; return send(token, chatId, { text: "ابعت ساعات الهدوء بصيغة 23-8، أو «إلغاء» لمسحها." }); }
+  if (d === "t:stats") return send(token, chatId, { text: `📊 إحصائياتي\nمنتجات متتبعة: ${u.items.length}\nمشتريات: ${u.purchases.length}\nفحوص يدوية: ${u.checks}` });
+  if (d === "t:purchases") return send(token, chatId, { text: u.purchases.length ? `🛍️ مشترياتي:\n${u.purchases.map(p => `• ${p.title || p.url}`).join("\n")}` : "لسه مفيش مشتريات متعلمة." });
+  if (d === "t:clear") return show({ text: "🗑️ متأكد إنك عايز تمسح كل المنتجات المتتبعة؟", reply_markup: { inline_keyboard: [[btn("✅ أيوه، امسح الكل", "t:clear:yes"), btn("⬅️ رجوع", "t:panel")]] } });
+  if (d === "t:clear:yes") { u.items = []; return show(trackerPanel(u)); }
+  const m = d.match(/^t:(target|pct|restock|hist|pause|bought|del):(\d+)$/);
+  if (m) {
+    const [, action, idx] = m; const i = +idx; const it = u.items[i];
+    if (!it) return send(token, chatId, { text: "المنتج ده مش موجود خلاص." });
+    if (action === "target") { u.awaiting = `target:${i}`; return send(token, chatId, { text: "🎯 ابعت السعر المستهدف بالجنيه، مثال: 4500" }); }
+    if (action === "pct") { u.awaiting = `pct:${i}`; return send(token, chatId, { text: "📉 ابعت نسبة النزول اللي تنبهك، مثال: 10" }); }
+    if (action === "restock") { it.restock = !it.restock; return show(itemCard(it, i)); }
+    if (action === "pause") { it.paused = !it.paused; return show(itemCard(it, i)); }
+    if (action === "hist") {
+      return send(token, chatId, { text: historyChart(it) });
+    }
+    if (action === "bought") { u.purchases.push(it); u.items.splice(i, 1); return send(token, chatId, { text: `🛍️ اتعلم كمشترى واتنقل لمشترياتك. فاضل ${u.items.length} منتج متتبع.` }); }
+    if (action === "del") { u.items.splice(i, 1); return send(token, chatId, { text: `🗑️ اتحذف. فاضل ${u.items.length} منتج متتبع.` }); }
+  }
+}
+
+function parseLinks(text) { return (text.match(/https?:\/\/[^\s]+/g) || []).slice(0, 15); }
+function storeOf(url) {
+  if (/amazon\.eg/i.test(url)) return "أمازون مصر";
+  if (/noon\.com/i.test(url)) return "نون مصر";
+  if (/jumia/i.test(url)) return "جوميا";
+  if (/btech/i.test(url)) return "بي تك";
+  if (/carrefour/i.test(url)) return "كارفور";
+  if (/2b\.com/i.test(url)) return "تو بي";
+  if (/compuscience/i.test(url)) return "كمبيوساينس";
+  if (/compumarts/i.test(url)) return "كمبيومارتس";
+  return "متجر آخر";
+}
+
+async function handleMessage(kind, env, token, msg, u, uid) {
+  const chatId = msg.chat.id;
+  const text = (msg.text || "").trim();
+  const reply = (t, kb) => tg(token, "sendMessage", { chat_id: chatId, text: t, ...(kb ? { reply_markup: kb } : {}) });
+
+  if (kind === "radar") {
+    if (text.startsWith("/start")) {
+      if (!u.onboarded) return send(token, chatId, onboarding(u));
+      await reply("أهلًا بيك في رادار العروض 🛰️", radarKeyboard());
+      return send(token, chatId, radarPanel(u));
+    }
+    if (text === "/menu" || text === "🎛️ لوحة تحكم الرادار") return send(token, chatId, radarPanel(u));
+    if (text === "/scan" || text === "🔍 فحص العروض الآن") return radarScan(env, token, chatId, u, uid);
+    if (text.startsWith("/hunt")) {
+      const parts = text.split(/\s+/).slice(1);
+      const price = parts.pop();
+      if (!parts.length || !/^\d+$/.test(price || "")) return reply("🎯 صيغة القناص: /hunt اسم المنتج أقصى_سعر\nمثال: /hunt سماعات بلوتوث 1000");
+      if (!env.SCRAPE_DO_TOKEN && !env.BOT_PROXY) return reply("⚠️ مصدر جلب الأسعار لسه مش مربوط. ضيف سر SCRAPE_DO_TOKEN في إعدادات الـWorker وأنا أكمل.");
+      const name = parts.join(" ");
+      await reply(`🎯 بدور على «${name}» بسعر أقصى ${price} ج.م في المتاجر...`);
+      const tokens = modelTokens(name);
+      const found = [];
+      let excludedNoTitle = 0;
+      await Promise.all(STORE_SEARCH
+        .filter(([store]) => !(u.storesOff || []).includes(store))
+        .map(async (entry) => {
+        const [store, make] = entry;
+        const page = await fetchStorePage(env, entry, name);
+        const cands = extractHuntCandidates(page, make(name), name)
+          .sort((a, b) => a.price - b.price);
+        if (cands.length) { found.push({ store, ...cands[0] }); return; }
+        // A price existed but no titled product matched the model/capacity:
+        // excluded, and the user is told how many were excluded.
+        if (page && searchPrice(page, tokens)) excludedNoTitle++;
+      }));
+      const filtered = filterOutlierOffers(found);
+      const huntFound = filtered.offers;
+      const excluded = excludedNoTitle + filtered.excluded;
+      if (!huntFound.length) return reply(`خلص الصيد ✅ معرفتش أجيب أسعار مؤكدة بعنوان مطابق لـ«${name}» دلوقتي.${excluded ? `\nℹ️ استبعدنا ${excluded} سعر عنوانه مش مطابق للموديل/السعة.` : ""}\nجرب اسم أدق أو تاني بعد شوية.`);
+      const under = huntFound.filter(f => f.price <= +price);
+      const lines = huntFound.slice(0, 8).map((f, i) =>
+        `${i + 1}. ${f.title}\n   ${f.store} — ${f.price.toLocaleString("en-US")} ج.م\n   ${f.url}`);
+      return reply(`🎯 نتائج «${name}» (عنوان مطابق للموديل):\n${lines.join("\n")}\n\n${under.length ? `✅ فيه ${under.length} نتيجة تحت سعرك المستهدف.` : "لسه مفيش نتيجة تحت سعرك المستهدف."}${excluded ? `\nℹ️ استبعدنا ${excluded} سعر عنوانه مش مطابق للموديل/السعة أو بعيد جدًا عن باقي الأسعار.` : ""}\n🕐 السعر وقت الفحص`);
+    }
+    if (text === "/stats") return reply(`📊 إحصائياتي\nصفقات وصلتك: ${u.sent}\nإجمالي توفير محتمل: ${u.savedTotal} ج.م\nآخر فحص: ${u.lastScan || "لسه مفيش"}`);
+    if (text === "/reset") { u.ignored = []; u.keywords = []; return reply("♻️ اتمسح سجل التجاهل والكلمات. إعداداتك التانية زي ما هي."); }
+    if (text === "/default_settings") {
+      Object.assign(u, { mode: "manual", auto: false, discount: 10, timer: "off", quiet: "", filters: { detailed: true, trusted: false, prime: false, used: false, now: false, bypass70: false }, minSaving: 0, maxPrice: 0 });
+      return send(token, chatId, radarPanel(u));
+    }
+    if (text === "/cancel") { u.awaiting = null; return reply("اتلغى ✅"); }
+    if (text === "/help") return reply("❓ رادار العروض\n• ابعت رابط منتج لمقارنة سعره بين المتاجر (لحد 15 رابط)\n• /menu لوحة التحكم\n• /scan فحص العروض الآن\n• /hunt اسم أقصى_سعر لصيد منتج\n• /stats إحصائياتك\n• /reset مسح التجاهل والكلمات\n• /default_settings الإعدادات الافتراضية\n• /cancel إلغاء");
+    if (u.awaiting === "discount") { const v = parseInt(text); u.awaiting = null; if (v >= 1 && v <= 95) { u.discount = v; return send(token, chatId, radarPanel(u)); } return reply("ابعت رقم من 1 إلى 95."); }
+    if (u.awaiting === "keyword") { u.awaiting = null; u.keywords.push(text); return send(token, chatId, keywordsScreen(u)); }
+    if (u.awaiting === "quiet") { u.awaiting = null; u.quiet = text === "إلغاء" ? "" : text; return send(token, chatId, timerScreen(u)); }
+    if (u.awaiting === "minsaving") { u.awaiting = null; u.minSaving = parseInt(text) || 0; return send(token, chatId, filtersScreen(u)); }
+    if (u.awaiting === "maxprice") { u.awaiting = null; u.maxPrice = parseInt(text) || 0; return send(token, chatId, filtersScreen(u)); }
+    const links = parseLinks(text);
+    if (links.length) {
+      u.awaiting = null;
+      if (!env.SCRAPE_DO_TOKEN && !env.BOT_PROXY) return reply("⚠️ مصدر جلب الأسعار لسه مش مربوط. ضيف سر SCRAPE_DO_TOKEN في إعدادات الـWorker وأنا أكمل.");
+      await reply(`🔗 استلمت ${links.length} رابط، بفحص وبقارن بين المتاجر... ده ممكن ياخد دقيقة.`);
+      let cheapest = null;
+      for (const link of links) {
+        const { product, offers, excluded, unusableTitle } = await compareProduct(env, link, { storesOff: u.storesOff });
+        if (!product || unusableTitle || !product.title) { await reply(`❌ معرفتش أقرأ اسم المنتج من الرابط ده، فمش هقارن بأسعار مش مؤكدة. جرب تبعته تاني أو ابعت رابط تاني للمنتج:\n${link}`); continue; }
+        if (!offers.length) { await reply(`📦 ${product.title}\nالفحص فشل — مصدر الأسعار مش متاح حاليًا، جرّب بعد شوية`); continue; }
+        const ignoreKey = hashKey(link + "|" + product.title);
+        u.ignoredCards = u.ignoredCards || {};
+        u.ignoredCards[ignoreKey] = product.title;
+        const pass = passesFilters(u, product);
+        const myBankNames = (u.banks || []).map(i => BANKS[i]);
+        const discounts = (product.bankDiscounts || [])
+          .filter(d => !myBankNames.length || myBankNames.includes(d.bank));
+        let bankNote;
+        if (discounts.length && product.price) {
+          bankNote = discounts.map(d =>
+            `🏦 خصم ${d.bank} ${d.pct}% من صفحة المنتج: ${fmt(Math.round(product.price * (1 - d.pct / 100)))} ج.م بدل ${fmt(product.price)}`).join("\n");
+          if (env.DATA) {
+            const log = JSON.parse(await env.DATA.get("log:bank").catch(() => null) || "[]");
+            for (const d of discounts) log.push({ at: new Date().toISOString(),
+              product: product.title, url: product.url, bank: d.bank, pct: d.pct,
+              price: product.price, after: Math.round(product.price * (1 - d.pct / 100)) });
+            await env.DATA.put("log:bank", JSON.stringify(log.slice(-200)));
+          }
+        } else {
+          const myBanks = (product.bankMentions || []).filter(b => myBankNames.includes(b));
+          if (myBanks.length) bankNote = `🏦 فيه عروض/تقسيط لبنوكك: ${myBanks.join("، ")}`;
+        }
+        const card = await sendDealCard(token, chatId, product, offers,
+          { detailed: u.filters.detailed, excluded, ignoreKey,
+            bankNote,
+            note: pass.ok ? undefined : `ℹ️ المنتج ده بره فلاترك: ${pass.reason} — بعتّهولك عشان أنت اللي طلبته.` });
+        if (card && card.ok) {
+          u.sent++;
+          if (product.oldPrice && product.price && product.oldPrice > product.price) {
+            u.savedTotal += product.oldPrice - product.price;
+          }
+        }
+        if (!cheapest || offers[0].price < cheapest.price) cheapest = offers[0];
+      }
+      if (links.length > 1 && cheapest) await reply(`🏆 أرخص نتيجة في الدفعة: ${cheapest.store} بسعر ${cheapest.price.toLocaleString("en-US")} ج.م`);
+      return;
+    }
+    return reply("ابعت رابط منتج للمقارنة، أو اختار من القائمة تحت.", radarKeyboard());
+  }
+
+  // tracker
+  if (text.startsWith("/start")) {
+    const payload = text.split(/\s+/)[1] || "";
+    await reply("أهلًا بيك في بوت تتبع الأسعار 🎯\nابعت رابط منتج من أمازون مصر أو نون مصر وأنا أتابعه وأنبهك عند نزول سعره أو رجوعه للمخزون.", trackerKeyboard());
+    if (/^(amz|noon)_/.test(payload)) {
+      const store = payload.startsWith("amz_") ? "أمازون مصر" : "نون مصر";
+      const id = payload.slice(payload.indexOf("_") + 1);
+      if (!u.items.some(it => it.ref === payload)) {
+        u.items.push({ ref: payload, store, title: `منتج ${store} (${id})`, url: payload.startsWith("amz_") ? `https://www.amazon.eg/dp/${id}` : `https://www.noon.com/egypt-ar/${id}/p/`, percent: u.percent, restock: true, paused: false, addedAt: new Date().toISOString().slice(0, 10) });
+      }
+      const addedItem = u.items.find(it => it.ref === payload);
+      if (addedItem && !addedItem.price && (env.BOT_PROXY || env.SCRAPE_DO_TOKEN)) {
+        applyPrice(addedItem, extractProduct(await fetchPage(env, addedItem.url), addedItem.url));
+      }
+      await reply(`✅ اتضاف للتتبع من ${store}.${addedItem && addedItem.price ? `\nالسعر الحالي: ${fmt(addedItem.price)} ج.م` : ""}\nمنتجاتك المتتبعة دلوقتي: ${u.items.length}`);
+    }
+    return send(token, chatId, trackerPanel(u));
+  }
+  if (text === "/menu" || text === "🎛️ لوحة تحكم التتبع") return send(token, chatId, trackerPanel(u));
+  if (text === "📦 منتجاتي") {
+    if (!u.items.length) return reply("📦 لسه مفيش منتجات متتبعة. دوس «إضافة منتج» وابعت رابط.");
+    for (let i = 0; i < u.items.length; i++) await sendItemCard(token, chatId, u.items[i], i);
+    return;
+  }
+  if (text === "➕ إضافة منتج") { u.awaiting = "addlinks"; return reply("➕ ابعت رابط منتج من أمازون مصر أو نون مصر، لحد 10 روابط مرة واحدة."); }
+  if (text === "/stats") return reply(`📊 إحصائيات التتبع\nمنتجات متتبعة: ${(u.items || []).length}\nتنبيهات وصلتك: ${u.alertsSent || 0}\nنسبة التنبيه: ${u.alertPct || 5}%\nالفحص كل 15 دقيقة.`);
+  if (text === "/help") return reply("❓ بوت التتبع\n• ابعت رابط أمازون مصر أو نون مصر للإضافة (لحد 10)\n• /menu لوحة التحكم ومنتجاتك\n• التنبيه الافتراضي: نزول 5% أو عودة المخزون\n• الفحص كل 15 دقيقة\n• /cancel إلغاء");
+  if (text === "/cancel") { u.awaiting = null; return reply("اتلغى ✅"); }
+  if (u.awaiting === "quiet") { u.awaiting = null; u.quiet = text === "إلغاء" ? "" : text; return send(token, chatId, trackerPanel(u)); }
+  if (u.awaiting && u.awaiting.startsWith("target:")) {
+    const i = +u.awaiting.slice(7); u.awaiting = null;
+    if (u.items[i]) { u.items[i].target = parseInt(text) || null; return send(token, chatId, itemCard(u.items[i], i)); }
+  }
+  if (u.awaiting && u.awaiting.startsWith("pct:")) {
+    const i = +u.awaiting.slice(4); u.awaiting = null;
+    if (u.items[i]) { u.items[i].percent = parseInt(text) || u.percent; return send(token, chatId, itemCard(u.items[i], i)); }
+  }
+  const links = parseLinks(text).slice(0, 10);
+  if (links.length) {
+    u.awaiting = null;
+    let rejected = 0, duplicates = 0;
+    const newItems = [];
+    for (const url of links) {
+      const store = storeOf(url);
+      if (store !== "أمازون مصر" && store !== "نون مصر") { rejected++; continue; }
+      const ref = canonicalRef(url);
+      if (u.items.some(it => it.ref === ref || canonicalRef(it.url) === ref)) { duplicates++; continue; }
+      const item = { ref, store, title: null, url, percent: u.percent, restock: true, paused: false, addedAt: new Date().toISOString().slice(0, 10) };
+      u.items.push(item);
+      newItems.push(item);
+    }
+    if (newItems.length && (env.BOT_PROXY || env.SCRAPE_DO_TOKEN)) {
+      await reply(`⏳ بقرأ ${newItems.length} منتج دلوقتي (الاسم والسعر والصورة)...`);
+      for (let i = 0; i < newItems.length; i += 3) {
+        await Promise.all(newItems.slice(i, i + 3).map(async item => {
+          applyPrice(item, extractProduct(await fetchPage(env, item.url), item.url));
+        }));
+      }
+    }
+    const detail = newItems.map(it => `• ${it.title || it.url}${it.price ? ` — ${fmt(it.price)} ج.م` : " — معرفتش أقرأ سعره دلوقتي، هيتفحص في أول فحص مجدول"}`).join("\n");
+    await reply(`✅ اتضاف ${newItems.length} منتج للتتبع.${detail ? `\n${detail}` : ""}${duplicates ? `\nℹ️ ${duplicates} رابط كان متتبع أصلًا فمتكررش.` : ""}${rejected ? `\n⚠️ ${rejected} رابط اترفض، التتبع لأمازون مصر ونون مصر بس.` : ""}\nمنتجاتك المتتبعة: ${u.items.length}`);
+    for (const item of newItems.slice(0, 3)) {
+      if (item.price) {
+        await sendDealCard(token, chatId,
+          { ...item, inStock: !item.outOfStock },
+          [{ store: item.store, price: item.price, url: item.url, submitted: true }],
+          { detailed: u.detailed, track: false,
+            bankNote: (item.bankDiscounts || []).length
+              ? item.bankDiscounts.map(d => `🏦 خصم ${d.bank} ${d.pct}% من صفحة المنتج: ${fmt(Math.round(item.price * (1 - d.pct / 100)))} ج.م بدل ${fmt(item.price)}`).join("\n")
+              : undefined,
+            note: `🎯 بيتراقب دلوقتي — تنبيه واحد عند نزول ${item.percent}% أو الوصول لهدفك أو رجوع المخزون.` });
+      }
+    }
+    return send(token, chatId, trackerPanel(u));
+  }
+  return reply("ابعت رابط منتج من أمازون مصر أو نون مصر، أو اختار من القائمة تحت.", trackerKeyboard());
+}
+
+async function processUpdate(kind, env, update) {
+  PROXY = env.BOT_PROXY || null;
+  AMAZON_TAG = env.AMAZON_TAG || null;
+  const token = env.BOT_PROXY ? kind : (kind === "radar" ? env.RADAR_BOT_TOKEN : env.TRACKER_BOT_TOKEN);
+  if (update.callback_query) {
+    const cq = update.callback_query;
+    const uid = cq.from.id;
+    const u = await load(env, kind, uid);
+    await tg(token, "answerCallbackQuery", { callback_query_id: cq.id });
+    if (kind === "radar") await radarCallback(env, token, cq, u, uid); else await trackerCallback(env, token, cq, u);
+    await save(env, kind, uid, u);
+    return u;
+  }
+  if (update.message) {
+    const uid = update.message.from.id;
+    const u = await load(env, kind, uid);
+    await handleMessage(kind, env, token, update.message, u, uid);
+    await save(env, kind, uid, u);
+    return u;
+  }
+  return null;
+}
+async function handleTelegram(kind, request, env, ctx) {
+  const expected = kind === "radar" ? env.RADAR_WEBHOOK_SECRET : env.TRACKER_WEBHOOK_SECRET;
+  if (!expected || request.headers.get("x-telegram-bot-api-secret-token") !== expected) return json({ ok: false }, 401);
+  const update = await request.json().catch(() => null);
+  if (update) ctx.waitUntil(processUpdate(kind, env, update).catch(() => {}));
+  return json({ ok: true });
+}
+
+// ---------------- Scheduled runs (cron */15) ----------------
+async function listUserKeys(env, prefix) {
+  const keys = [];
+  let cursor;
+  do {
+    const page = await env.DATA.list({ prefix, cursor });
+    for (const k of page.keys) keys.push(k.name);
+    cursor = page.list_complete ? undefined : page.cursor;
+  } while (cursor);
+  return keys;
+}
+async function scheduledTracker(env, onlyUid = null) {
+  const keys = await listUserKeys(env, "u:tracker:");
+  const users = new Map();
+  const candidates = [];
+  for (const key of keys) {
+    const uid = key.slice("u:tracker:".length);
+    if (onlyUid && String(uid) !== String(onlyUid)) continue;
+    const u = await load(env, "tracker", uid);
+    users.set(uid, u);
+    if (u.pausedAll || isQuiet(u.quiet)) continue;
+    for (const it of u.items || []) {
+      if (!it.paused) candidates.push({ uid, u, it });
+    }
+  }
+  candidates.sort((a, b) => (a.it.lastCheckedAt || 0) - (b.it.lastCheckedAt || 0));
+  const touched = new Set();
+  for (const { uid, u, it } of candidates.slice(0, 6)) {
+    const prevPrice = it.price || null;
+    const wasOut = Boolean(it.outOfStock);
+    let p = extractProduct(await fetchPage(env, it.url), it.url);
+    if (!p || !p.price) p = extractProduct(await fetchPage(env, it.url), it.url); // one retry
+    applyPrice(it, p);
+    touched.add(uid);
+    if (!p || !p.price) continue;
+    const price = p.price;
+    let kind = null, reason = "";
+    if (wasOut && it.restock !== false) { kind = "restock"; reason = "رجع للمخزون 📦"; }
+    else if (it.target && price <= it.target) { kind = "target"; reason = `وصل لسعرك المستهدف 🎯 (${fmt(it.target)} ج.م)`; }
+    else if (prevPrice && Math.abs(price - prevPrice) / prevPrice > 0.05) {
+      kind = price < prevPrice ? "drop" : "rise";
+      reason = `السعر اتغير من ${fmt(prevPrice)} لـ${fmt(price)} ج.م`;
+    }
+    rearmAlert(it, kind);
+    if (kind && alertDecision(it, price, kind)) {
+      const r = await sendDealCard(env.BOT_PROXY ? "tracker" : env.TRACKER_BOT_TOKEN, uid,
+        { ...it, price, inStock: true },
+        [{ store: it.store, price, url: it.url, submitted: true }],
+        { track: false, headline: `🔔 تنبيه سعر — ${reason}`,
+          note: prevPrice && prevPrice !== price ? `كان ${fmt(prevPrice)} ج.م في آخر فحص.` : undefined });
+      if (r && r.ok) { it.lastAlertPrice = price; it.lastAlertAt = Date.now(); it.lastAlertKind = kind; }
+    }
+  }
+  for (const uid of touched) await save(env, "tracker", uid, users.get(uid));
+}
+const TIMER_MS = { "20m": 20 * 60000, "30m": 30 * 60000, "1h": 3600000, "3h": 3 * 3600000 };
+async function scheduledRadar(env, onlyUid = null) {
+  const keys = await listUserKeys(env, "u:radar:");
+  let scanned = 0;
+  for (const key of keys) {
+    if (scanned >= 3) break;
+    const uid = key.slice("u:radar:".length);
+    if (onlyUid && String(uid) !== String(onlyUid)) continue;
+    const u = await load(env, "radar", uid);
+    if (!u.auto || isQuiet(u.quiet)) continue;
+    const interval = (TIMER_MS[u.timer] || TIMER_MS["1h"]) / (u.turbo ? 1.5 : 1);
+    if (u.lastAutoScan && Date.now() - u.lastAutoScan < interval) continue;
+    const specs = radarTerms(u);
+    if (!specs.length) continue;
+    const spec = specs[(u.scanIdx || 0) % specs.length];
+    u.scanIdx = (u.scanIdx || 0) + 1;
+    u.lastAutoScan = Date.now();
+    scanned++;
+    const deal = await discoverDeal(env, u, spec);
+    if (deal.status === "deal") {
+      const { product, offers, excluded, asin } = deal;
+      const ignoreKey = hashKey(product.url + "|" + product.title);
+      u.ignoredCards = u.ignoredCards || {};
+      u.ignoredCards[ignoreKey] = product.title;
+      const r = await sendDealCard(env.BOT_PROXY ? "radar" : env.RADAR_BOT_TOKEN, uid,
+        product, offers, { detailed: u.filters.detailed, excluded, ignoreKey,
+          note: `🛰️ فحص تلقائي — «${spec.term}»` });
+      if (r && r.ok) {
+        u.seenDeals = u.seenDeals || {};
+        u.seenDeals[`deal:${asin}`] = { price: product.price, at: Date.now() };
+        if (product.oldPrice > product.price) u.savedTotal += product.oldPrice - product.price;
+        u.sent++;
+      }
+      u.lastScan = nowCairo();
+      await save(env, "radar", uid, u);
+      continue;
+    }
+    const found = deal.status === "filtered" ? [] : await searchTerm(env, spec, u);
+    if (found.length) {
+      const cheapest = found[0];
+      if (!u.maxPrice || cheapest.price <= u.maxPrice) {
+        const dealKey = `${spec.term}|${cheapest.store}`;
+        const seen = (u.seenDeals || {})[dealKey];
+        const fresh = !seen || Date.now() - seen.at > 7 * 86400000 || cheapest.price <= seen.price * 0.97;
+        if (fresh) {
+          const lines = found.map((f, i) => `${i + 1}. ${f.store}: ${fmt(f.price)} ج.م`);
+          const r = await tg(env.BOT_PROXY ? "radar" : env.RADAR_BOT_TOKEN, "sendMessage", {
+            chat_id: uid,
+            text: `🛰️ فحص تلقائي\nأرخص سعر لقيناه لـ«${spec.term}»: ${fmt(cheapest.price)} ج.م في ${cheapest.store}\n\nالأسعار اللي لقيناها:\n${lines.join("\n")}\n\nالسعر وقت الفحص — ممكن يختلف في المتجر حسب حسابك وموقعك.`,
+            reply_markup: { inline_keyboard: [[{ text: "🛒 فتح نتائج الأرخص", url: cheapest.url }]] },
+          });
+          if (r && r.ok) {
+            u.seenDeals = u.seenDeals || {};
+            u.seenDeals[dealKey] = { price: cheapest.price, at: Date.now() };
+            u.sent++;
+          }
+        }
+      }
+    }
+    u.lastScan = nowCairo();
+    await save(env, "radar", uid, u);
+  }
+}
+
+// Amazon search-result candidates with a proven struck-through price,
+// kept for Radar deal discovery. No channel publishing (Muhammad's call:
+// focus on the two bots).
+function extractAmazonSearchCandidates(html) {
+  if (!html) return [];
+  const out = [];
+  const re = /data-asin=["']([A-Z0-9]{10})["']/g;
+  let m;
+  const starts = [];
+  while ((m = re.exec(html)) !== null) starts.push({ asin: m[1], at: m.index });
+  const seen = new Set();
+  for (const { asin, at } of starts) {
+    if (seen.has(asin)) continue;
+    seen.add(asin);
+    // A card contains nested data-asin mentions; bounding at the next one
+    // cuts off title/price on real Amazon.eg pages (verified live).
+    const block = html.slice(at, Math.min(html.length, at + 14000));
+    const titleM = block.match(/<h2[^>]*aria-label=["']([^"']{10,300})["']/i)
+      || block.match(/<h2[^>]*>[\s\S]*?<span[^>]*>([\s\S]*?)<\/span>/i)
+      || block.match(/class=["'][^"']*a-text-normal[^"']*["'][^>]*>([\s\S]*?)<\//i)
+      || block.match(/<img[^>]+alt=["']([^"']{10,300})["']/i);
+    const title = titleM ? cleanTitle(titleM[1]) : null;
+    if (!isUsableTitle(title)) continue;
+    const titleAt = titleM ? block.indexOf(titleM[0]) : 2000;
+    if (/s-sponsored|aria-label=["']Sponsored|>[\s]*Sponsored[\s]*</i.test(block.slice(0, Math.max(0, titleAt)))) continue;
+    const oldM = block.match(/a-text-price[^>]*>[\s\S]{0,500}?a-offscreen">[^<]*?([\d,]+)/i);
+    const oldPrice = oldM ? parsePrice(oldM[1]) : null;
+    let price = null;
+    const priceRe = /a-offscreen">[^<]*?([\d,]+)/gi;
+    let pm;
+    while ((pm = priceRe.exec(block)) !== null) {
+      const before = block.slice(Math.max(0, pm.index - 250), pm.index);
+      if (/a-text-price/i.test(before)) continue;
+      if (badPriceContext(block, pm.index, pm[0].length)) continue;
+      price = parsePrice(pm[1]);
+      if (price) break;
+    }
+    if (!price) {
+      const wf = priceFromWholeFraction(block);
+      if (wf) price = wf;
+    }
+    if (!price || !oldPrice || oldPrice <= price) continue;
+    const pct = Math.round((1 - price / oldPrice) * 100);
+    if (pct < 5) continue;
+    const imgM = block.match(/<img[^>]+src=["'](https:[^"']+)["']/i);
+    out.push({ asin, title, price, oldPrice, pct,
+      image: validImage(imgM && imgM[1]),
+      url: `https://www.amazon.eg/dp/${asin}` });
+  }
+  return out.sort((a, b) => b.pct - a.pct);
+}
+
+const HEALTH_TERMS = {
+  "أمين بيت شوب": "royal canin", "بيتسيكا": "royal canin", "زيما بيتس": "royal canin",
+  "بيتس زون مصر": "royal canin", "بيت يارد": "royal canin", "بيت فريند": "royal canin",
+  "أنيمالز ريبابليك": "royal canin", "بيتس لاونج": "royal canin", "بيتس أوفيس": "royal canin",
+  "بيت بيبول مصر": "royal canin",
+  "صيدلية بلوم": "vitamin c", "سورس بيوتي": "shampoo", "إيجيبشان دراج ستور": "vitamin",
+  "صيدليات الفؤاد": "vitamin c", "أنور ستور": "vitamin c", "آي فيت": "whey protein",
+  "ماكس ماصل": "whey protein",
+  "أور كيدز": "stroller", "فن فاكتوري": "lego", "هوكس بوكس": "toy",
+  "هوبي كورنر": "lego", "كروكودايس": "catan",
+  "كايرو سيلز": "blender", "كمبيوساينس": "laptop", "كوركماز": "tea pot", "أدوات مصر": "drill",
+  "البدر": "rtx 4060", "الفرنسية": "rtx 4060", "كيمو ستور": "laptop",
+  "هاردوير ماركت": "keyboard",
+  "على بابك": "nike", "إنترسبورت": "nike", "سبورتس مول": "nike",
+  "إماراتي سنتس": "perfume", "رامفا بيوتي": "perfume", "سبينيس": "coffee",
+};
+async function storeHealthCheck(env, batchSize = 8) {
+  // Batched: Workers subrequest limit (~50) forbids checking all stores in one request.
+  let prev = {};
+  try { prev = JSON.parse(await env.DATA.get("health:stores")) || {}; } catch {}
+  let cursor = 0;
+  try { cursor = parseInt(await env.DATA.get("health:cursor")) || 0; } catch {}
+  if (cursor >= STORE_SEARCH.length) cursor = 0;
+  const batch = STORE_SEARCH.slice(cursor, cursor + batchSize);
+  const out = { ...prev };
+  for (const entry of batch) {
+    const term = HEALTH_TERMS[entry[0]] || "iphone 15";
+    const page = await fetchStorePage(env, entry, term);
+    let price = page ? searchPrice(page, term.split(" ")) : null;
+    const minPrice = /iphone|laptop|rtx|macbook|playstation/i.test(term) ? 5000 : 10;
+    if (price != null && (price < minPrice || price > 300000)) price = null;
+    const titleM = page && page.match(/<title[^>]*>([^<]{3,120})<\/title>/i);
+    const ok = Boolean(page && price);
+    out[entry[0]] = { status: ok ? "ok" : "failed", price: price || null, term,
+      product: titleM ? titleM[1].trim().slice(0, 80) : null,
+      domain: new URL(entry[1]("x")).hostname,
+      reason: ok ? null : (!page ? "fetch failed/blocked" : "no sane price in page"),
+      lastOk: ok ? new Date().toISOString() : (prev[entry[0]]?.lastOk || null),
+      checkedAt: new Date().toISOString() };
+  }
+  const next = cursor + batch.length;
+  const done = next >= STORE_SEARCH.length;
+  if (done) {
+    // sanity: a price far from the same-term median is filtered out as an
+    // offer, but the store itself stays ok — it fetched and returned a
+    // price (Muhammad, 2026-12-16). Only fetch/extraction failure fails
+    // a store.
+    const byTerm = {};
+    for (const v of Object.values(out)) if (v.status === "ok" && v.term) (byTerm[v.term] ||= []).push(v.price);
+    for (const v of Object.values(out)) {
+      if (v.status !== "ok" || !v.term) continue;
+      const arr = [...byTerm[v.term]].sort((a, b) => a - b);
+      const median = arr[Math.floor(arr.length / 2)];
+      if (arr.length >= 3 && (v.price < median * 0.3 || v.price > median * 3)) {
+        v.filteredPrice = v.price; v.price = null;
+        v.note = `price filtered: ${v.filteredPrice} vs median ${median}`;
+      }
+    }
+  }
+  await env.DATA.put("health:stores", JSON.stringify(out));
+  await env.DATA.put("health:cursor", String(done ? 0 : next));
+  return { stores: out, cursor: done ? 0 : next, done, total: STORE_SEARCH.length };
+}
+async function runScheduled(env) {
+  if (!env.DATA) return;
+  AMAZON_TAG = env.AMAZON_TAG || null;
+  await scheduledTracker(env);
+  await scheduledRadar(env);
+  const _h = new Date().getUTCHours();
+  if (_h % 6 === 0) await storeHealthCheck(env, 8); // store health every 6 hours, batched inside subrequest limit
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    if (url.pathname === "/health") {
+      let st = {};
+      if (env.BOT_PROXY) {
+        const r = await env.BOT_PROXY.fetch("https://proxy/status").catch(() => null);
+        if (r && r.ok) st = await r.json().catch(() => ({}));
+      }
+      return json({ ok: true, service: "safaqatk-radar", version: VERSION,
+        radarConfigured: Boolean(env.RADAR_BOT_TOKEN || st.radar), trackerConfigured: Boolean(env.TRACKER_BOT_TOKEN || st.tracker),
+        channelConfigured: Boolean(env.CHANNEL_ID), dataConfigured: Boolean(env.DATA),
+        scrapeConfigured: Boolean(env.SCRAPE_DO_TOKEN || st.scrape), proxyConfigured: Boolean(env.BOT_PROXY),
+        radarWebhookConfigured: Boolean(env.RADAR_WEBHOOK_SECRET), trackerWebhookConfigured: Boolean(env.TRACKER_WEBHOOK_SECRET) });
+    }
+    if (request.method === "POST" && url.pathname === "/selftest") {
+      if (!env.SELFTEST_KEY || request.headers.get("x-selftest-key") !== env.SELFTEST_KEY)
+        return json({ ok: false }, 401);
+      PROXY = env.BOT_PROXY || null;
+      const body = await request.json().catch(() => ({}));
+      if (body.simulate) {
+        const { kind, updates } = body.simulate;
+        const results = [];
+        for (const update of updates || []) {
+          CAPTURE = [];
+          let error = null;
+          try { await processUpdate(kind, env, update); }
+          catch (e) { error = String(e && e.message || e); }
+          results.push({ error, calls: CAPTURE });
+          CAPTURE = null;
+        }
+        return json({ ok: true, version: VERSION, results });
+      }
+      if (body.scheduledTest) {
+        CAPTURE = [];
+        let error = null;
+        try {
+          if (body.scheduledTest.kind === "tracker") await scheduledTracker(env, body.scheduledTest.uid);
+          else await scheduledRadar(env, body.scheduledTest.uid);
+        } catch (e) { error = String(e && e.message || e); }
+        const calls = CAPTURE; CAPTURE = null;
+        return json({ ok: true, version: VERSION, error, calls });
+      }
+      if (body.debugFetch) {
+        const html = await fetchPage(env, body.debugFetch);
+        const text = html ? cleanText(html.slice(0, 200000)) : "";
+        return json({ ok: true, version: VERSION, length: html ? html.length : 0,
+          captcha: /captcha|robot check|enter the characters|api-services-support/i.test(text),
+          title: html ? (html.match(/<title[^>]*>([^<]+)<\/title>/i) || [])[1] || null : null,
+          candidates: html ? extractAmazonSearchCandidates(html).slice(0, 5) : [],
+          counts: html ? {
+            asin: (html.match(/data-asin=/g) || []).length,
+            textPrice: (html.match(/a-text-price/g) || []).length,
+            offscreen: (html.match(/a-offscreen/g) || []).length,
+            priceWhole: (html.match(/a-price-whole/g) || []).length,
+          } : null,
+          asinSample: html ? (() => { const i = html.indexOf("data-asin="); return i < 0 ? null : cleanText(html.slice(i, i + 3000)).slice(0, 600); })() : null,
+          noonCounts: html ? {
+            sku: (html.match(/N\d{8}V/g) || []).length,
+            wasPrice: (html.match(/was_?price|old_?price|retail_?price/gi) || []).length,
+            salePrice: (html.match(/sale_?price/gi) || []).length,
+          } : null,
+          pricePatterns: html ? {
+            dataPriceAmount: (html.match(/data-price-amount=["'][\d.]+/g) || []).slice(0, 3),
+            jsonPrice: (html.match(/"price"\s*:\s*"?[\d,]+\.?\d*"?/g) || []).slice(0, 3),
+            egpAmounts: (html.match(/(?:EGP|ج\.م|LE)\s*[\d,]{3,}/g) || []).slice(0, 3),
+            amountsEgp: (html.match(/[\d,]{3,}\s*(?:EGP|ج\.م)/g) || []).slice(0, 3),
+          } : null,
+          priceSample: html ? (() => { const m = html.match(/EGP|ج\.م|data-price-amount/i);
+            return m ? html.slice(Math.max(0, m.index - 400), m.index + 400).replace(/\s+/g, " ") : null; })() : null,
+          noonSample: html ? (() => { const m = html.match(/retail_?price|old_?price/i); return m ? html.slice(Math.max(0, m.index - 900), m.index + 500).replace(/\s+/g, " ").slice(0, 1200) : null; })() : null,
+          snippet: text.slice(0, 400) });
+      }
+      if (body.botProfile) {
+        PROXY = env.BOT_PROXY || null;
+        const profiles = {
+          radar: {
+            commands: [
+              { command: "start", description: "ابدأ واضبط الرادار" },
+              { command: "menu", description: "لوحة تحكم الرادار" },
+              { command: "scan", description: "افحص العروض دلوقتي" },
+              { command: "hunt", description: "دور على منتج بسعر أقصى: /hunt سماعات 2000" },
+              { command: "stats", description: "إحصائياتي" },
+              { command: "help", description: "المساعدة" },
+              { command: "cancel", description: "إلغاء الخطوة الحالية" },
+            ],
+            description: "رادار عروض مصر 🛰️ بيقارن الأسعار بين عشرات المتاجر المصرية، يكتشف الخصومات الحقيقية ببطاقات صورة، وينبهك حسب أقسامك وكلماتك وفلاترك. ابعت رابط منتج لمقارنة سعره، أو افحص العروض من القائمة.",
+            short: "عروض ومقارنة أسعار بين متاجر مصر 🛰️",
+          },
+          tracker: {
+            commands: [
+              { command: "start", description: "ابدأ تتبع الأسعار" },
+              { command: "menu", description: "لوحة تحكم التتبع ومنتجاتك" },
+              { command: "help", description: "المساعدة" },
+              { command: "cancel", description: "إلغاء الخطوة الحالية" },
+            ],
+            description: "بوت تتبع أسعار أمازون مصر ونون مصر 🎯 ابعت رابط منتج (لحد 10 مرة واحدة) وهنراقب سعره وننبهك مرة واحدة عند الوصول لهدفك أو نزوله أو رجوعه للمخزون، مع سجل أسعار ورسم بياني وساعات هدوء.",
+            short: "تتبع أسعار أمازون ونون مصر وتنبيهات 🎯",
+          },
+        };
+        const out = {};
+        for (const [kind, prof] of Object.entries(profiles)) {
+          out[kind] = {
+            me: await tg(kind, "getMe", {}),
+            commands: await tg(kind, "setMyCommands", { commands: prof.commands }),
+            description: await tg(kind, "setMyDescription", { description: prof.description }),
+            short: await tg(kind, "setMyShortDescription", { short_description: prof.short }),
+            verifyCommands: await tg(kind, "getMyCommands", {}),
+            verifyDescription: await tg(kind, "getMyDescription", {}),
+            verifyShort: await tg(kind, "getMyShortDescription", {}),
+            photos: await (async () => { const me = await tg(kind, "getMe", {});
+              return me.result ? tg(kind, "getUserProfilePhotos", { user_id: me.result.id, limit: 1 }) : null; })(),
+          };
+        }
+        return json({ ok: true, version: VERSION, profiles: out });
+      }
+      if (body.bankLog) {
+        const log = JSON.parse(await env.DATA.get("log:bank").catch(() => null) || "[]");
+        return json({ ok: true, version: VERSION, entries: log.slice(-20) });
+      }
+      if (body.checkUrl) {
+        const page = await fetchPage(env, body.checkUrl);
+        const titleM = page && page.match(/<title[^>]*>([^<]{3,200})<\/title>/i);
+        // Availability scoped to THIS product: title, JSON-LD availability, or stock badge near top
+        const ldAvail = page && (page.match(/"availability"\s*:\s*"[^"]*(OutOfStock|SoldOut|Discontinued)[^"]*"/i) || [])[0];
+        const titleUnavail = titleM && /not\s*active|sold\s*out|out\s*of\s*stock|غير متاح|غير متوفر/i.test(titleM[1]);
+        const bodyUnavail = page && /currently unavailable|we don.t know when or if this item will be back in stock|temporarily out of stock|غير متوفر حال|غير متاح حال|لا نعرف متى|سيتوفر|نفدت/i.test(page);
+        const unavailable = page ? Boolean(ldAvail || titleUnavail || bodyUnavail) : null;
+        const prod = page ? extractProduct(page, body.checkUrl) : null;
+        return json({ ok: true, version: VERSION, url: body.checkUrl, available: page ? !unavailable : null,
+          price: unavailable ? null : (prod && prod.price),
+          priceCandidates: page ? [...page.matchAll(/(?:EGP|ج\.م)\s*([\d,]{3,})/g)].map(m => m[1]).slice(0, 15) : [],
+          title: titleM ? titleM[1].trim() : null, pageBytes: page ? page.length : 0 });
+      }
+      if (body.healthStore) {
+        const entry = STORE_SEARCH.find(e => e[0] === body.healthStore);
+        if (!entry) return json({ ok: false, error: "unknown store" });
+        const term = HEALTH_TERMS[entry[0]] || "iphone 15";
+        const page = await fetchStorePage(env, entry, term);
+        const price = page ? searchPrice(page, term.split(" ")) : null;
+        const titles = page ? [...page.matchAll(/(?:aria-label|alt|title)=["']([^"']{10,160})["']/gi)].map(m => m[1])
+          .concat([...page.matchAll(/<h[23][^>]*>([\s\S]{5,200}?)<\/h[23]>/gi)].map(m => m[1].replace(/<[^>]+>/g, " ").trim()))
+          .concat([...page.matchAll(/a-text-normal[^>]*>([^<]{10,160})</gi)].map(m => m[1].trim())) : [];
+        const toks = term.toLowerCase().split(" ");
+        const h2titles = page ? [...page.matchAll(/<h2[^>]*aria-label=["']([^"']{10,300})["']/gi)].map(m => m[1])
+          .concat([...page.matchAll(/<img[^>]+alt=["']([^"']{10,300})["']/gi)].map(m => m[1]))
+          .concat([...page.matchAll(/class=["'][^"']*a-size-(?:base-plus|medium)[^"']*["'][^>]*>([^<]{10,300})</gi)].map(m => m[1].trim())) : [];
+        const amzTitle = h2titles.find(t => toks.every(x => t.toLowerCase().includes(x)) && !/case|cover|charger|protector|screen/i.test(t));
+        const matched = amzTitle || titles.find(t => toks.every(x => t.toLowerCase().includes(x)) && !/case|cover|charger|protector|results for|جراب|كفر/i.test(t) && t.length > 15);
+        const unavailable = page ? /sold\s*out|out\s*of\s*stock|not\s*active|unavailable|غير متاح|نفدت الكمية/i.test(page.slice(0, 200000)) : null;
+        return json({ ok: true, version: VERSION, store: entry[0], term, price: unavailable ? null : price, available: page ? !unavailable : null, pageBytes: page ? page.length : 0, product: matched || null });
+      }
+      if (body.storeHealth) {
+        const stores = await storeHealthCheck(env, body.batchSize || 8);
+        return json({ ok: true, version: VERSION, stores });
+      }
+      if (body.cleanupTestUsers) {
+        // Only the audit's own test users, never real user data.
+        await env.DATA.delete("u:radar:990001");
+        await env.DATA.delete("u:tracker:990002");
+        return json({ ok: true, version: VERSION, cleaned: true });
+      }
+      if (body.url) {
+        const { product, offers, excluded, unusableTitle } = await compareProduct(env, body.url);
+        return json({ ok: true, version: VERSION, unusableTitle, product, offers, excluded,
+          caption: product && product.title ? dealCaption(product, offers, { excluded }) : null });
+      }
+      if (body.term) {
+        const u = { discount: body.discount ?? 10, maxPrice: 0, minSaving: 0, minRating: 0,
+          storesOff: [], ignored: [], seenDeals: {}, filters: { detailed: true } };
+        const deal = await discoverDeal(env, u, { term: body.term, exclude: [] });
+        const prices = deal.status === "deal" ? [] : await searchTerm(env, { term: body.term, exclude: [] }, u);
+        return json({ ok: true, version: VERSION, dealStatus: deal.status, reason: deal.reason || null,
+          product: deal.product || null, offers: deal.offers || [], prices,
+          caption: deal.product ? dealCaption(deal.product, deal.offers, {}) : null });
+      }
+      return json({ ok: false, error: "url_or_term_required" }, 400);
+    }
+    if (request.method === "POST" && url.pathname === "/telegram/radar") return handleTelegram("radar", request, env, ctx);
+    if (request.method === "POST" && url.pathname === "/telegram/tracker") return handleTelegram("tracker", request, env, ctx);
+    return json({ ok: false, error: "not_found" }, 404);
+  },
+  async scheduled(_event, env, ctx) {
+    PROXY = env.BOT_PROXY || null;
+    ctx.waitUntil(runScheduled(env).catch(() => {}));
+  },
+};
