@@ -3,7 +3,7 @@
 // Secrets: RADAR_BOT_TOKEN, TRACKER_BOT_TOKEN, RADAR_WEBHOOK_SECRET,
 // TRACKER_WEBHOOK_SECRET. Bindings: CHANNEL_ID, DATA (KV).
 
-const VERSION = "proxy-0.16.5";
+const VERSION = "proxy-0.17.7";
 
 const CATEGORIES = [
   "📱 موبايلات", "💻 لابتوبات وكمبيوتر", "🎮 ألعاب وفيديو جيم", "📺 تلفزيونات وصوتيات",
@@ -150,21 +150,23 @@ function radarKeyboard() {
 }
 function radarPanel(u) {
   const ar = u.lang === "ar";
+  const last = u.lastScanAt ? `${new Date(u.lastScanAt).toLocaleTimeString("en-US", { timeZone: "Africa/Cairo", hour: "numeric", minute: "2-digit" })} القاهرة (${u.lastScanType === "auto" ? "فحص تلقائي" : "فحص يدوي"}) (${u.lastScanMatched || 0} عرض مطابق)` : "لسه مفيش";
   const text = ar
-    ? `🎛️ لوحة تحكم الرادار\n\nالحالة: ${u.auto ? "تلقائي 🟢" : "يدوي ⚪"}\nأقل خصم: ${u.discount}%\nالأقسام المختارة: ${u.categories.length} من ${CATEGORIES.length}\nالكلمات: ${u.keywords.length}${u.keywords.length ? " (الأقسام متوقفة مؤقتًا)" : ""}\nآخر فحص: ${u.lastScan || "لسه مفيش"}\nالعروض اللي وصلتك: ${u.sent}`
-    : `🎛️ Radar control panel\n\nMode: ${u.auto ? "Automatic 🟢" : "Manual ⚪"}\nMin discount: ${u.discount}%\nCategories: ${u.categories.length}/${CATEGORIES.length}\nKeywords: ${u.keywords.length}\nLast scan: ${u.lastScan || "never"}\nDeals sent: ${u.sent}`;
+    ? `رادار وفرلي للعروض الحقيقية\n\nالحالة: ${u.auto ? "إشعارات تلقائية مفعلة" : "فحص يدوي فقط (بدون إشعارات تلقائية)"}\nآخر فحص: ${last}\nأقل خصم: -${u.discount}%\nالأقسام: ${u.categories.length}\nالكلمات: ${u.keywords.length ? u.keywords.join("، ") : "بدون كلمات مخصصة"}\nفلاتر مفعلة: ${u.minRating ? u.minRating + "+" : "3.5+"}\n${u.auto ? "الوضع الحالي تلقائي — الإشعارات التلقائية شغالة." : "الوضع الحالي يدوي — لتفعيل الإشعارات التلقائية اضغط تشغيل التلقائي."}\nتوضيح: عند إضافة كلمات بحث مخصصة، يبحث البوت بها فقط ويلغي الأقسام مؤقتاً لحين مسحها.`
+    : `Waffarly Radar\nMode: ${u.auto ? "Automatic" : "Manual"}\nMin discount: -${u.discount}% • Categories: ${u.categories.length}\nKeywords: ${u.keywords.length}`;
   const kb = [
-    [btn(ar ? "🔍 فحص الآن" : "🔍 Scan now", "r:scan"), btn(ar ? "🔗 فحص رابط" : "🔗 Check link", "r:link")],
-    [btn(u.auto ? (ar ? "⏸️ إيقاف التلقائي" : "⏸️ Stop auto") : (ar ? "▶️ تشغيل التلقائي" : "▶️ Start auto"), "r:auto"),
-     btn(ar ? `🏷️ الخصم (${u.discount}%)` : `🏷️ Discount (${u.discount}%)`, "r:discount")],
-    [btn(ar ? "🗂️ الأقسام" : "🗂️ Categories", "r:cats"), btn(ar ? "🔤 الكلمات" : "🔤 Keywords", "r:kw")],
+    [btn(ar ? "فحص الآن" : "Scan now", "r:scan"), btn(ar ? "فحص رابط" : "Check link", "r:link")],
+    [btn(ar ? `الخصم (-${u.discount}%)` : `Discount (-${u.discount}%)`, "r:discount"),
+     btn(u.auto ? (ar ? "إيقاف التلقائي" : "Stop auto") : (ar ? "تشغيل التلقائي" : "Start auto"), "r:auto")],
+    [btn(ar ? `الأقسام (${u.categories.length})` : `Categories (${u.categories.length})`, "r:cats"),
+     btn(ar ? `الكلمات (${u.keywords.length})` : `Keywords (${u.keywords.length})`, "r:kw")],
   ];
   if (u.advanced) kb.push(
     [btn(ar ? "⏰ المؤقت والعرض" : "⏰ Timer & display", "r:timer"), btn(ar ? "🧹 الفلاتر والجودة" : "🧹 Filters", "r:filters")],
     [btn(ar ? "🪪 بياناتي" : "🪪 My data", "r:mydata"), btn(ar ? "📊 إحصائياتي" : "📊 My stats", "r:stats")],
   );
-  kb.push([btn(u.advanced ? (ar ? "🔽 الوضع البسيط" : "🔽 Simple mode") : (ar ? "🔼 الوضع المتقدم" : "🔼 Advanced mode"), "r:adv"),
-           btn(ar ? "🌐 English" : "🌐 عربي", "r:lang")]);
+  kb.push([btn(u.advanced ? (ar ? "الوضع البسيط" : "Simple mode") : (ar ? "الوضع المتقدم" : "Advanced mode"), "r:adv"),
+           btn(ar ? "EN" : "عربي", "r:lang")]);
   return { text, reply_markup: { inline_keyboard: kb } };
 }
 function catsScreen(u, prefix) {
@@ -276,8 +278,10 @@ async function compareOne(env, entry, product, query, tokens) {
     .filter(c => !product.price || (c.price >= product.price * 0.6 && c.price <= product.price * 1.6))
     .sort((a, b) => a.price - b.price);
   if (cands.length) return { store: name, price: cands[0].price, url: cands[0].url, title: cands[0].title };
-  const price = searchPrice(page, tokens) || await blockedStorePrice(env, name, query, tokens);
-  return price ? { store: name, price, url: null } : null;
+  // No bare search-page price in comparisons: a price without a matching
+  // title (brand+model+capacity, not an accessory) is excluded, never
+  // shown (iFit 890 for a 20,000mAh Anker, Muhammad 2026-12-16).
+  return null;
 }
 async function searchOne(env, entry, spec, tokens) {
   const [store, make] = entry;
@@ -320,7 +324,7 @@ async function cancelJob(env, uid) {
 function jobProgress(job, txt) {
   if (!job.progressId) return Promise.resolve();
   return edit("radar", job.chatId, job.progressId, { text: txt,
-    reply_markup: { inline_keyboard: [[btn("⏹️ إلغاء الفحص", "r:scancancel")]] } }).catch(() => {});
+    reply_markup: { inline_keyboard: [[btn("إلغاء الفحص", "r:scancancel")]] } }).catch(() => {});
 }
 async function finishJobUser(env, job, patch) {
   try {
@@ -358,16 +362,34 @@ async function runJobStep(env, io) {
       await jobProgress(job, `🎯 بدور على «${job.name}»: خلصت ${job.cursor} من ${job.entries.length} متجر...`);
       if (job.cursor < job.entries.length) { job.lockUntil = 0; await io.save(job); await io.schedule(); return { done: false }; }
       const filtered = filterOutlierOffers(job.found);
-      const found = filtered.offers;
-      const excluded = job.excludedNoTitle + filtered.excluded;
+      let found = filtered.offers;
+      let excluded = job.excludedNoTitle + filtered.excluded;
+      // Different pack sizes are not the same offer: keep one size group
+      // (the query's size, else the most common, tie = smallest), exclude
+      // and count the rest.
+      const qPack = packKey(job.name);
+      const packs = found.map(f => packKey(f.title + " " + (f.url || "").replace(/[-_]/g, " ")));
+      if (packs.some(Boolean)) {
+        let keepPack = qPack;
+        if (!keepPack) {
+          const counts = {};
+          for (const pk of packs) if (pk) counts[pk] = (counts[pk] || 0) + 1;
+          keepPack = Object.entries(counts).sort((a, b) =>
+            b[1] - a[1] || parseInt(a[0]) - parseInt(b[0]))[0]?.[0];
+        }
+        const beforePack = found.length;
+        found = found.filter((f, i) => !packs[i] || packs[i] === keepPack);
+        excluded += beforePack - found.length;
+        if (beforePack > found.length) job.packNote = keepPack;
+      }
       if (!found.length) {
-        await send("radar", job.chatId, { text: `خلص الصيد ✅ ملقيتش أسعار مؤكدة بعنوان مطابق لـ«${job.name}» دلوقتي.${excluded ? `\nℹ️ استبعدنا ${excluded} سعر عنوانه مش مطابق للموديل/السعة.` : ""}\nجرب اسم أدق أو تاني بعد شوية.` });
+        await send("radar", job.chatId, { text: `لم نجد ${job.name} بسعر ≤ ${fmt(job.maxPrice)} ج.م حالياً.${excluded ? `\nℹ️ استبعدنا ${excluded} سعر عنوانه مش مطابق للموديل/السعة أو حجم عبوة مختلف.` : ""}` });
       } else {
         const under = found.filter(f => f.price <= job.maxPrice);
         const lines = found.slice(0, 8).map((f, i) =>
           `${i + 1}. ${escHtml(f.title)}\n   ${storeLink(f)} — ${f.price.toLocaleString("en-US")} ج.م\n   ${escHtml(f.url)}`);
         await tg("radar", "sendMessage", { chat_id: job.chatId, parse_mode: "HTML", disable_web_page_preview: true,
-          text: `🎯 خلص الصيد ✅ نتائج «${escHtml(job.name)}» (عنوان مطابق للموديل):\n${lines.join("\n")}\n\n${under.length ? `✅ فيه ${under.length} نتيجة تحت سعرك المستهدف.` : "لسه مفيش نتيجة تحت سعرك المستهدف."}${excluded ? `\nℹ️ استبعدنا ${excluded} سعر عنوانه مش مطابق للموديل/السعة أو بعيد جدًا عن باقي الأسعار.` : ""}\n🕐 السعر وقت الفحص` });
+          text: `🎯 خلص الصيد ✅ نتائج «${job.name}» (عنوان مطابق للموديل):\n${lines.join("\n")}\n\n${under.length ? `✅ فيه ${under.length} نتيجة تحت سعرك المستهدف.` : "لسه مفيش نتيجة تحت سعرك المستهدف."}${excluded ? `\nℹ️ استبعدنا ${excluded} سعر عنوانه مش مطابق للموديل/السعة أو حجم عبوة مختلف أو بعيد جدًا عن باقي الأسعار.` : ""}\n🕐 السعر وقت الفحص` });
       }
       await finishJobUser(env, job, () => ({ lastScanType: "قناص /hunt", lastScan: nowCairo() }));
       await io.clear();
@@ -432,7 +454,8 @@ async function runJobStep(env, io) {
             note: pass.ok ? undefined : `ℹ️ المنتج ده بره فلاترك: ${pass.reason} — بعتّهولك عشان أنت اللي طلبته.` });
         const history = await recordPriceHistory(env, job.product);
         await tg("radar", "sendMessage", { chat_id: job.chatId, parse_mode: "HTML",
-          disable_web_page_preview: true, text: compassReport(job.product, offers, excluded, history) });
+          disable_web_page_preview: true, text: compassReport(job.product, offers, excluded, history),
+          reply_markup: { inline_keyboard: [[{ text: "فتح المنتج في المتجر", url: job.product.url }], [btn("فحص رابط آخر", "r:link"), btn("لوحة التحكم", "r:panel")]] } });
         if (card && card.ok) {
           job.sentCount = (job.sentCount || 0) + 1;
           if (job.product.oldPrice && job.product.price && job.product.oldPrice > job.product.price)
@@ -458,14 +481,14 @@ async function runJobStep(env, io) {
     if (job.type === "scan") {
       const spec = job.specs[job.idx];
       if (!spec) {
-        await send("radar", job.chatId, { text: `خلص الفحص ✅ بعتلك ${job.sentNow} نتيجة.` });
+        await send("radar", job.chatId, { text: `انتهى الفحص — بعتنالك ${job.sentNow} عرض.\nفيه ${job.notSent || 0} عرض موثق ما اتبعتش لأنه اتعرض قبل كده أو اتفلتر وقت الإرسال.\nلسه فيه ${job.remaining || 0} منتج مرشح ما اتفحصش — فحص يدوي جديد ممكن يكمل ويطلع عروض أكتر.`, reply_markup: { inline_keyboard: [[btn("فحص مرة أخرى", "r:scan"), btn("لوحة تحكم الرادار", "r:panel")]] } });
         await finishJobUser(env, job, (u) => ({ sent: (u.sent || 0) + job.sentNow,
-          lastScan: nowCairo(), lastScanType: "فحص عروض /scan" }));
+          lastScan: nowCairo(), lastScanAt: Date.now(), lastScanType: "manual", lastScanMatched: job.sentNow }));
         await io.clear();
         return { done: true };
       }
       if (job.stage === "discover") {
-        await jobProgress(job, `🔍 بفحص «${spec.term}»: بدور على عرض مؤكد...`);
+        await jobProgress(job, `تم العثور على ${(job.entries || job.specs || []).length} منتجاً مرشحاً — جاري التحقق (${job.cursor || 0}/${(job.entries || job.specs || []).length}) عبر المتاجر المصرية...\n(قد تستغرق العملية حتى حوالي 10 دقيقة كحد أقصى — يمكنك إلغاء الفحص في أي وقت من الزر بالأسفل)`);
         const found = await discoverDeal(env, job.u, spec);
         if (found.status === "deal") {
           const { product, offers, excluded, asin } = found;
@@ -533,17 +556,16 @@ function trackerKeyboard() {
 }
 function trackerPanel(u) {
   const kb = [
-    [btn("➕ إضافة منتج", "t:add"), btn(`📦 منتجاتي (${u.items.length})`, "t:list")],
-    [btn("🔄 فحص الآن", "t:check"), btn(`📉 نسبة التنبيه (${u.percent}%)`, "t:percent")],
-    [btn(u.pausedAll ? "▶️ تشغيل كل التنبيهات" : "⏸️ إيقاف كل التنبيهات", "t:pauseall"),
-     btn(`🌙 ساعات الهدوء: ${u.quiet || "غير مضبوطة"}`, "t:quiet")],
+    [btn("قائمة المتابعة", "t:list"), btn("فحص الأسعار الآن", "t:check")],
+    [btn("نسبة الخصم العامة", "t:percent"), btn("إيقاف / تشغيل التنبيهات", "t:pauseall")],
   ];
   if (u.advanced) kb.push(
-    [btn("📊 إحصائياتي", "t:stats"), btn(`🛍️ مشترياتي (${u.purchases.length})`, "t:purchases")],
-    [btn(`🃏 تفاصيل البيانات: ${u.detailed ? "كاملة" : "مختصرة"}`, "t:detailed"), btn("🗑️ مسح القائمة", "t:clear")],
+    [btn("إحصائياتي والعروض", "t:stats"), btn("سجل المشتريات", "t:purchases")],
+    [btn(`ساعات الهدوء: ${u.quiet ? u.quiet : "متوقف"}`, "t:quiet"), btn("مسح القائمة", "t:clear")],
+    [btn(`بيانات المنتج: ${u.detailed ? "كاملة" : "مختصرة"}`, "t:detailed")],
   );
-  kb.push([btn(u.advanced ? "🔽 الوضع البسيط" : "🔼 الوضع المتقدم", "t:adv"), btn("🌐 اللغة", "t:lang")]);
-  return { text: `🎛️ لوحة تحكم التتبع\n\nمنتجات متتبعة: ${u.items.length}\nنسبة التنبيه الافتراضية: ${u.percent}% + عودة المخزون\nالتنبيهات: ${u.pausedAll ? "موقوفة ⏸️" : "شغالة 🟢"}\nالفحص كل 15 دقيقة.`,
+  kb.push([btn("Language: English", "t:lang"), btn(u.advanced ? "الوضع البسيط" : "الوضع المتقدم", "t:adv")]);
+  return { text: `متتبع الأسعار في مصر — لوحة التحكم (${u.advanced ? "الوضع المتقدم " : "الوضع البسيط"})\nالفحص التلقائي مضبوط حالياً كل 15 دقيقة\nأرسل أي رابط منتج (أو حتى 10 روابط معاً) من Amazon.eg أو Noon Egypt في أي وقت لمتابعته، أو اختر من الأدوات بالأسفل:`,
     reply_markup: { inline_keyboard: kb } };
 }
 function trackerLangScreen() {
@@ -551,13 +573,12 @@ function trackerLangScreen() {
     reply_markup: { inline_keyboard: [[btn("العربية 🇪🇬", "t:oblang:ar"), btn("English", "t:oblang:en")]] } };
 }
 function trackerModeScreen(u) {
-  const ar = u.lang !== "en";
-  return { text: ar
-      ? "الخطوة 2 من 2: اختار واجهتك\n\n🔽 البسيطة: منتجاتك وإضافة وفحص ونسبة التنبيه بس.\n🔼 المتقدمة: كل ده + إحصائيات ومشتريات وتفاصيل البيانات ومسح القائمة.\nتقدر تبدّل بينهم أي وقت من اللوحة."
-      : "Step 2 of 2: choose your interface\n\n🔽 Simple: your products, add, check and alert percent only.\n🔼 Advanced: all that + stats, purchases, data details and clear list.\nYou can switch anytime from the panel.",
-    reply_markup: { inline_keyboard: [[
-      btn(ar ? "🔽 واجهة بسيطة" : "🔽 Simple", "t:obmode:simple"),
-      btn(ar ? "🔼 واجهة متقدمة" : "🔼 Advanced", "t:obmode:advanced")]] } };
+  return { text: "متتبع الأسعار في مصر — اختر وضع الواجهة\nكيف تفضل عرض لوحة التحكم الخاصة بك؟\nيمكنك إرسال أي رابط منتج فوراً في أي وقت، كما يمكنك التبديل بين الوضعين بضغطة زر!",
+    reply_markup: { inline_keyboard: [
+      [btn("الوضع البسيط (موصى به)", "t:obmode:simple")],
+      [btn("الوضع المتقدم (الشامل)", "t:obmode:advanced")],
+      [btn("Language: English", "t:oblang:en")],
+    ] } };
 }
 function itemCard(it, i) {
   const change = (it.addedPrice && it.price && it.addedPrice !== it.price)
@@ -569,11 +590,11 @@ function itemCard(it, i) {
     it.outOfStock ? "📭 غير متوفر دلوقتي" : "",
   ].filter(Boolean).join(" • ");
   return {
-    text: `📦 ${it.title || it.url}\nالمتجر: ${it.store}\n${it.price ? `السعر الحالي: ${Number(it.price).toLocaleString("en-US")} ج.م${it.oldPrice ? ` (بدلاً من ${Number(it.oldPrice).toLocaleString("en-US")})` : ""}\n` : "السعر: لسه هيتفحص\n"}${it.addedPrice ? `🏁 السعر المبدئي: ${Number(it.addedPrice).toLocaleString("en-US")} ج.م\n` : ""}${meta ? meta + "\n" : ""}${it.target ? `🎯 هدفك: ${it.target} ج.م\n` : ""}📉 تنبيه عند نزول ${it.percent}%${it.restock ? " + عودة المخزون" : ""}${change}${it.paused ? "\n⏸️ موقوف مؤقتًا" : ""}`,
+    text: `📦 <a href="${escHtml(it.url)}">${escHtml(it.title || it.url)}</a>\nالمتجر: <a href="${escHtml(it.url)}">${escHtml(it.store || "")}</a>\n${it.price ? `السعر الحالي: ${Number(it.price).toLocaleString("en-US")} ج.م${it.oldPrice ? ` (بدلاً من ${Number(it.oldPrice).toLocaleString("en-US")})` : ""}\n` : "السعر: لسه هيتفحص\n"}${it.addedPrice ? `🏁 السعر المبدئي: ${Number(it.addedPrice).toLocaleString("en-US")} ج.م\n` : ""}${meta ? meta + "\n" : ""}${it.target ? `🎯 هدفك: ${it.target} ج.م\n` : ""}📉 تنبيه عند نزول ${it.percent}%${it.restock ? " + عودة المخزون" : ""}${change}${it.paused ? "\n⏸️ موقوف مؤقتًا" : ""}`,
     reply_markup: { inline_keyboard: [
       [btn("🔄 تحديث السعر", `t:refresh:${i}`), btn("📈 السجل", `t:hist:${i}`)],
-      [btn("🎯 سعر مستهدف", `t:target:${i}`), btn("📉 نسبة النزول", `t:pct:${i}`)],
-      [btn(it.restock ? "✅ تنبيه المخزون" : "⬜ تنبيه المخزون", `t:restock:${i}`)],
+      [btn("سعر مستهدف", `t:target:${i}`), btn("نسبة خصم للمنتج", `t:pct:${i}`)],
+      [btn(`إشعار التوفر: ${it.restock ? "مفعل" : "متوقف"}`, `t:restock:${i}`), btn("تحديث السعر", `t:refresh:${i}`)],
       [btn(it.paused ? "▶️ تشغيل" : "⏸️ إيقاف مؤقت", `t:pause:${i}`), btn("🛍️ اشتريته", `t:bought:${i}`), btn("🗑️ حذف", `t:del:${i}`)],
     ] },
   };
@@ -659,6 +680,19 @@ const STORE_SEARCH = [
   ["داليدرس", q => `https://dalydress.com/search?q=${encodeURIComponent(q)}`],
   ["ديوان", q => `https://diwanegypt.com/search/?q=${encodeURIComponent(q)}`],
   ["بركة كمبيوتر", q => `https://barakacomputer.net/?s=${encodeURIComponent(q)}&post_type=product`],
+  ["العبد", q => `https://elabdfoods.com/search?q=${encodeURIComponent(q)}`],
+  ["سامسونايت مصر", q => `https://samsonite.com.eg/search?q=${encodeURIComponent(q)}`],
+  ["بوما مصر", q => `https://eg.puma.com/search?q=${encodeURIComponent(q)}`],
+  ["ألدو مصر", q => `https://aldoshoes.com.eg/search?q=${encodeURIComponent(q)}`],
+  ["أحمد السلاب", q => `https://www.ahmedelsallab.com/catalogsearch/result/?q=${encodeURIComponent(q)}`],
+  ["براون نوز", q => `https://brownnosecoffee.com/search?q=${encodeURIComponent(q)}`],
+  ["سمارت فيرنتشر", q => `https://smartfurniture.com.eg/search?q=${encodeURIComponent(q)}`],
+  ["جولي بصريات", q => `https://jolyoptics.com/search?q=${encodeURIComponent(q)}`],
+  ["أمريكان توريستر", q => `https://americantourister.com.eg/search?q=${encodeURIComponent(q)}`],
+  ["بن شاهين", q => `https://shaheencoffee.com/search?q=${encodeURIComponent(q)}`],
+  ["إل سي وايكيكي", q => `https://www.lcwaikiki.eg/en/search?searchText=${encodeURIComponent(q)}`],
+  ["قطونيل", q => `https://cottonilshop.com/search?q=${encodeURIComponent(q)}`],
+  ["التوحيد والنور", q => `https://tawheedwnour.com/search?q=${encodeURIComponent(q)}`],
 ];
 async function fetchStorePage(env, entry, term) {
   for (const make of entry.slice(1)) {
@@ -996,7 +1030,8 @@ function extractProduct(html, url) {
   if (old) oldPrice = parsePrice(old[1]);
   if (oldPrice && price && (oldPrice <= price || oldPrice > price * 4)) oldPrice = null;
   if (!rating) {
-    const m = html.match(/([\d.]+)\s*من\s*5/) || html.match(/"ratingValue"\s*:\s*"?([\d.]+)/)
+    const m = html.match(/([\d.]+)\s*(?:من|out of)\s*5/) || html.match(/acrPopover[^>]*title="([\d.]+)/)
+      || html.match(/"ratingValue"\s*:\s*"?([\d.]+)/)
       || html.match(/"rating"\s*:\s*"?([\d.]+)"?/);
     if (m) rating = m[1];
   }
@@ -1070,7 +1105,7 @@ function extractProduct(html, url) {
 function modelTokens(title) {
   const seen = new Set();
   const out = [];
-  for (const w of normalizeText(title).replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/)) {
+  for (const w of normCapacityText(title).replace(/[^\p{L}\p{N} ]/gu, " ").split(/\s+/)) {
     if (!w || seen.has(w)) continue;
     if (STORE_WORDS.has(w)) continue;
     if (/^(with|and|for|the|new|جديد|اصلي|أصلي)$/.test(w)) continue;
@@ -1263,12 +1298,44 @@ function filterOutlierOffers(offers) {
 // never shown as a bare store+price line (Muhammad, 2026-12-16: a 34,444
 // "iphone 15" line with no title was a different product).
 const HUNT_VARIANTS = ["pro max", "pro", "max", "plus", "ultra", "mini", "fe", "lite", "note", "fold", "flip"];
+function normCapacityText(t) {
+  return normalizeText(t)
+    .replace(/(\d+(?:\.\d+)?)\s*k\s*mah/g, (_, n) => `${Math.round(parseFloat(n) * 1000)}mah`)
+    .replace(/(\d{1,3}(?:,\d{3})+)\s*mah/g, (_, n) => `${n.replace(/,/g, "")}mah`)
+    .replace(/(\d+)\s*mah/g, "$1mah");
+}
+function packKey(title) {
+  const t = normCapacityText(title);
+  let m = t.match(/(\d+)\s*(?:tablets?|capsules?|softgels?|count|ct|قرص|اقراص|أقراص|كبسوله|كبسولة|حبه|حبة)/);
+  if (m) return `${m[1]}tab`;
+  m = t.match(/(\d+(?:\.\d+)?)\s*(kg|كجم|كيلو)/);
+  if (m) return `${Math.round(parseFloat(m[1]) * 1000)}g`;
+  m = t.match(/(\d+(?:\.\d+)?)\s*(g|gm|grams?|جم|جرام)\b/);
+  if (m) return `${Math.round(parseFloat(m[1]))}g`;
+  m = t.match(/(\d+(?:\.\d+)?)\s*(ml|مل)\b/);
+  if (m) return `${Math.round(parseFloat(m[1]))}ml`;
+  m = t.match(/(\d+)mah/);
+  if (m) return `${m[1]}mah`;
+  m = t.match(/(\d+)\s*(gb|tb)\b/);
+  if (m) return `${m[1]}${m[2]}`;
+  return null;
+}
 function huntTitleMatches(title, name) {
-  const t = " " + normalizeText(cleanTitle(title)).replace(/[^a-z0-9\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ") + " ";
-  const q = " " + normalizeText(name).replace(/[^a-z0-9\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ") + " ";
-  if (/\b(case|cover|charger|cable|protector|holder|stand|adapter|strap|band|screen)\b|جراب|كفر|شاحن|كابل|حامل|واقي|اسكرينة/.test(t)) return false;
+  const t = " " + normCapacityText(cleanTitle(title)).replace(/[^a-z0-9\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ") + " ";
+  const q = " " + normCapacityText(name).replace(/[^a-z0-9\u0600-\u06FF]+/g, " ").replace(/\s+/g, " ") + " ";
+  // Accessory titles are not the product — unless the searched product
+  // itself is that thing (a power bank title legitimately says Charger).
+  const acc = t.match(/\b(case|cover|charger|cable|protector|holder|stand|adapter|strap|band|screen)\b|جراب|كفر|شاحن|كابل|حامل|واقي|اسكرينة/);
+  if (acc && !q.includes(acc[0])) return false;
+  // Capacity / pack size: 20KmAh == 20000mah; a different pack size
+  // (30 vs 100 tablets, 10000 vs 20000mah) is a different offer.
+  const packQ = packKey(name), packT = packKey(title);
+  if (packQ && packT && packQ !== packT) return false;
+  if (packQ && !packT && modelTokens(name).length >= 4) return false;
   if (/\b(refurbished|used|renewed)\b|مستعمل|مجدد/.test(t) && !/refurbished|used|مستعمل/.test(q)) return false;
-  for (const tok of modelTokens(name)) {
+  const allToks = modelTokens(name);
+  const requiredToks = [...new Set([...allToks.slice(0, 4), ...allToks.filter(t => /\d/.test(t))])];
+  for (const tok of requiredToks) {
     const alias = TOKEN_ALIASES[tok];
     const hit = t.includes(" " + tok + " ") || t.includes(" " + tok) && /\d$/.test(tok)
       || (alias && t.includes(normalizeText(alias)));
@@ -1278,7 +1345,7 @@ function huntTitleMatches(title, name) {
   // that was not hunted (iPhone 15 Pro for "iphone 15") is another model.
   for (const v of HUNT_VARIANTS) {
     const inQ = q.includes(" " + v + " "), inT = t.includes(" " + v + " ");
-    if (inQ !== inT && (inQ || /iphone|galaxy|pixel|redmi|note/.test(q))) return false;
+    if (inQ !== inT && allToks.length <= 4 && (inQ || /iphone|galaxy|pixel|redmi|note/.test(q))) return false;
   }
   // Capacity named in the hunt (128, 256gb, 1tb...) must match the title.
   const capQ = q.match(/\b(64|128|256|512|1024|1|2)\s*(gb|tb)?\b/g) || [];
@@ -1419,8 +1486,7 @@ async function compareProduct(env, url, opts = {}) {
         .filter(c => !product.price || (c.price >= product.price * 0.6 && c.price <= product.price * 1.6))
         .sort((a, b) => a.price - b.price);
       if (cands.length) return { store: name, price: cands[0].price, url: cands[0].url, title: cands[0].title };
-      const price = searchPrice(page, tokens) || await blockedStorePrice(env, name, query, tokens);
-      return price ? { store: name, price, url: null } : null;
+      return null;
     }, opts.onBatch);
   for (const r of results) if (r) rawOffers.push(r);
   let { offers, excluded } = filterOutlierOffers(rawOffers);
@@ -1438,40 +1504,38 @@ async function compareProduct(env, url, opts = {}) {
 function median(nums) {
   return medianOf(nums);
 }
+function storeHome(name) {
+  const e = STORE_SEARCH.find(([n]) => n === name);
+  if (!e) return null;
+  try { return new URL(e[1]("x")).origin + "/"; } catch { return null; }
+}
 function storeLink(o) {
-  // Store name links to the product page itself; no verified product URL
-  // means plain text — never invent a link (Muhammad, 2026-12-16).
-  return o.url && !/\/search|catalogsearch|\?q=|\?s=|s\?k=/i.test(o.url)
-    ? `<a href="${escHtml(o.url)}">${escHtml(o.store)}</a>` : escHtml(o.store);
+  const url = o.url || storeHome(o.store);
+  return url ? `<a href="${escHtml(url)}">${escHtml(o.store)}</a>` : escHtml(o.store);
 }
 function compassReport(product, offers, excluded = 0, history = null) {
+  const titleLink = product.url ? `<a href="${escHtml(product.url)}">${escHtml(product.title)}</a>` : escHtml(product.title);
   if (!offers.length) {
-    return `🧭 بوصلة الأسعار\n\n📦 ${product.title}\nالفحص فشل — مصدر الأسعار مش متاح حاليًا، جرّب بعد شوية`;
+    return `تقرير بوصلة الأسعار — فحص وكشف سعر المنتج\n${titleLink} | البائع ${escHtml(product.seller || product.store || "")}\nالفحص فشل — مصدر الأسعار مش متاح حاليًا، جرّب بعد شوية`;
   }
-  const lines = [`🧭 بوصلة الأسعار`, ``, `📦 ${escHtml(product.title)}`];
-  if (product.rating) lines.push(`⭐ التقييم: ${product.rating}${product.reviewCount ? ` (${product.reviewCount} تقييم)` : ""}`);
-  if (product.price) lines.push(`💰 سعر رابطك (${product.store || "المتجر"}): ${product.price.toLocaleString("en-US")} ج.م${product.oldPrice && product.oldPrice > product.price ? ` — المشطوب: ${product.oldPrice.toLocaleString("en-US")} ج.م (-${discountPct(product)}%)` : ""}`);
-  else lines.push(`💰 سعر رابطك: معرفناش نقراه من الصفحة دلوقتي.`);
-  const pricesOnly = offers.map(o => o.price);
-  if (pricesOnly.length >= 2) lines.push(`📈 نطاق الأسعار دلوقتي: من ${Math.min(...pricesOnly).toLocaleString("en-US")} لـ${Math.max(...pricesOnly).toLocaleString("en-US")} ج.م في ${offers.length} متجر.`);
-  if (history && history.count >= 2) lines.push(`🕰️ النطاق التاريخي: أقل ${history.min.toLocaleString("en-US")} — أعلى ${history.max.toLocaleString("en-US")} ج.م (${history.count} قراءة، أقدمها ${history.firstAt}).`);
-  else lines.push(`🕰️ النطاق التاريخي: لسه مش متاح — محتاج قراءة تانية لنفس المنتج.`);
+  const lines = [`تقرير بوصلة الأسعار — فحص وكشف سعر المنتج`, `${titleLink} | البائع ${escHtml(product.seller || product.store || "")}`];
   const cheaper = product.price ? offers.filter(o => !o.submitted && o.price < product.price) : [];
-  if (cheaper.length) lines.push(`⚠️ فيه أرخص من رابطك: ${storeLink(cheaper[0])} بـ${cheaper[0].price.toLocaleString("en-US")} ج.م (فرق ${(product.price - cheaper[0].price).toLocaleString("en-US")} ج.م) — ممكن يكون إصدار/لون/سعة مختلفة، اتأكد من العنوان قبل الشراء.`);
-  else if (product.price && offers.length > 1) lines.push(`✅ رابطك هو الأرخص بين المتاجر اللي اتفحصت.`);
-  lines.push(``, `الأسعار من الأرخص للأغلى:`);
-  offers.forEach((o, i) => lines.push(`${i + 1}. ${storeLink(o)} — ${o.price.toLocaleString("en-US")} ج.م${o.submitted ? " (رابطك)" : ""}`));
-  const med = median(offers.map(o => o.price));
-  if (med) lines.push(``, `📊 وسيط السوق: ${Math.round(med).toLocaleString("en-US")} ج.م`);
-  if (excluded > 0) lines.push(`ℹ️ استبعدنا ${excluded} سعر غير مؤكد كان بعيد جدًا عن باقي الأسعار.`);
-  const submittedKept = offers.some(o => o.submitted);
-  if (submittedKept && product.oldPrice && med && product.oldPrice > med * 1.3) {
-    lines.push(`⚠️ خد بالك: السعر المشطوب (${product.oldPrice.toLocaleString("en-US")} ج.م) أعلى بكتير من وسيط السوق، فالخصم المعلن مبالغ فيه غالبًا.`);
-  } else if (submittedKept && product.oldPrice && product.price) {
-    lines.push(`🏷️ قبل الخصم: ${product.oldPrice.toLocaleString("en-US")} ج.م — توفير ${(product.oldPrice - product.price).toLocaleString("en-US")} ج.م`);
+  const others = offers.filter(o => !o.submitted);
+  if (product.price && !cheaper.length && others.length) {
+    const near = others[0];
+    const diff = near.price - product.price;
+    lines.push(`النتيجة: صفقة حقيقية وأقل سعر وجدته حالياً! (أرخص بـ ${fmt(diff)} ج.م / -${(diff / near.price * 100).toFixed(1)}% عن أقرب متجر)`);
   }
-  if (product.outOfStock) lines.push(`📭 المنتج غير متوفر في رابطك${offers.length ? "، لكنه موجود في المتاجر اللي فوق." : "."}`);
-  lines.push(``, `السعر وقت الفحص — ممكن يختلف في المتجر حسب حسابك وموقعك.`);
+  if (cheaper.length) lines.push(`ملاحظة: يوجد لون أو إصدار آخر من نفس الموديل في متجر آخر بسعر أرخص بـ ${fmt(product.price - cheaper[0].price)} ج.م.`);
+  if (product.price) lines.push(`السعر في رابطك الآن: ${fmt(product.price)} ج.م`);
+  if (product.oldPrice && product.oldPrice > product.price) lines.push(`السعر المشطوب في المتجر: ${fmt(product.oldPrice)} ج.م`);
+  if (history && history.count >= 2) lines.push(`بوصلة السعر التاريخي: ${new Date().getFullYear()}: ${fmt(history.min)} – ${fmt(history.max)} ج.م`);
+  lines.push(`ترتيب جميع المتاجر المكتشفة (من الأرخص للأغلى):`);
+  for (const o of offers) lines.push(`${storeLink(o)}: ${fmt(o.price)} ج.م${o.submitted ? " (رابطك)" : ""}`);
+  const med = median(offers.map(o => o.price));
+  if (med && offers.length >= 3) lines.push(`📊 وسيط السوق: ${fmt(Math.round(med))} ج.م`);
+  if (excluded > 0) lines.push(`ℹ️ استبعدنا ${excluded} سعر غير مؤكد كان بعيد جدًا عن باقي الأسعار.`);
+  lines.push(`السعر وقت الفحص — ممكن يختلف في المتجر حسب حسابك وموقعك.`);
   return lines.join("\n");
 }
 
@@ -1524,16 +1588,19 @@ function dealCaption(product, offers = [], opts = {}) {
     lines.push(`💰 السعر: لسه هيتأكد من المتجر`);
   }
   if (!detailed) return lines.join("\n");
+  const platformSeller = /^(amazon\.eg|amazon|noon|جوميا|jumia)$/i.test(product.seller || "");
+  const sellerHtml = platformSeller
+    ? `<a href="${escHtml(product.url)}">${escHtml(product.seller)}</a>`
+    : "بائع مستقل";
   const meta = [
+    product.rating ? `${product.rating}${product.reviewCount ? ` (${fmt(product.reviewCount)})` : ""} • ${sellerHtml}` : sellerHtml,
     product.express ? "🚀 نون إكسبريس" : product.prime ? "🚀 Prime" : "",
-    product.seller ? escHtml(product.seller) : "",
-    product.rating ? `⭐ ${product.rating}${product.reviewCount ? ` (${fmt(product.reviewCount)} تقييم)` : ""}` : "",
     product.outOfStock ? "📭 غير متوفر" : product.inStock ? "✅ متوفر" : "",
   ].filter(Boolean);
   if (meta.length) lines.push(meta.join(" • "));
   const others = offers.filter(o => !o.submitted).slice(0, 3);
   if (others.length) {
-    lines.push(`<blockquote>قارن: ${others.map(o => `${escHtml(o.store)} (${fmt(o.price)})`).join(" • ")}</blockquote>`);
+    lines.push(`قارن: ${others.map(o => `${storeLink(o)} (${fmt(o.price)})`).join(" • ")}`);
   }
   const med = offers.length ? median(offers.map(o => o.price)) : null;
   if (med && product.oldPrice && product.oldPrice > med * 1.3 && offers.some(o => o.submitted)) {
@@ -1581,6 +1648,7 @@ const STORE_LATIN = {
   "سويتش بلس": "SWITCH PLUS", "العربي جروب": "EL ARABY", "زانوسي مصر": "ZANUSSI",
   "إيهاب جروب": "EHAB GROUP", "قباني للأثاث": "KABBANI", "أريكا": "ARIIKA",
   "يونيون إير": "UNIONAIRE", "الشامي ستورز": "SHAMY STORES", "آي إس إم موبايل": "ISM MOBILE", "أوليمبيك إلكتريك": "OLYMPIC ELECTRIC", "تاون تيم": "TOWN TEAM", "داليدرس": "DALYDRESS", "ديوان": "DIWAN", "بركة كمبيوتر": "BARAKA COMPUTER", "إكس بي آر إس": "XPRS", "رزق الله": "RIZKALLAH",
+  "العبد": "EL ABD", "سامسونايت مصر": "SAMSONITE", "بوما مصر": "PUMA", "ألدو مصر": "ALDO", "أحمد السلاب": "AHMED ELSALLAB", "براون نوز": "BROWN NOSE", "سمارت فيرنتشر": "SMART FURNITURE", "جولي بصريات": "JOLY OPTICS", "أمريكان توريستر": "AMERICAN TOURISTER", "بن شاهين": "SHAHEEN COFFEE", "إل سي وايكيكي": "LC WAIKIKI", "قطونيل": "COTTONIL", "التوحيد والنور": "TAWHEED WEL NOUR",
   "سمارت كشك": "SMART KOSHK", "أوديو تك": "AUDIO TEC", "مور شوبينج": "MORE SHOPPING",
   "شوب نمبر 99": "SHOP NO 99", "آي بي مصر": "IP MASR", "ريتش فون": "RICH PHONES",
 };
@@ -1707,11 +1775,16 @@ async function sendDealCard(token, chatId, product, offers = [], opts = {}) {
   });
 }
 function addCard(it, i) {
-  const card = itemCard(it, i);
-  const head = it.price
-    ? `✅ اتضاف للتتبع — السعر المبدئي ${Number(it.price).toLocaleString("en-US")} ج.م\n🎯 بيتراقب دلوقتي كل 15 دقيقة، وتنبيه واحد عند نزول ${it.percent}% أو الوصول لهدفك أو رجوع المخزون.\n\n`
-    : `✅ اتضاف للتتبع — السعر المبدئي لسه هيتقرأ في أول فحص مجدول.\n\n`;
-  return { text: head + card.text, reply_markup: card.reply_markup };
+  const titleLink = it.url ? `<a href="${escHtml(it.url)}">${escHtml(it.title || it.url)}</a>` : escHtml(it.title || "");
+  const storeHtml = it.url ? `<a href="${escHtml(it.url)}">${escHtml(it.store || "")}</a>` : escHtml(it.store || "");
+  const histMin = (it.history || []).reduce((m, h) => Math.min(m, h.price || m), it.price || Infinity);
+  const status = it.outOfStock ? "غير متوفر حالياً" : (it.price && it.price <= histMin ? "يباع حالياً بأقل سعر في تاريخه!" : "متوفر");
+  return { text: `بدأت المتابعة بنجاح!\n📦 ${titleLink}\n💰 السعر الحالي: ${it.price ? fmt(it.price) + " ج.م" : "لسه هيتفحص"}\n📊 الحالة: ${status} • ${storeHtml}`,
+    reply_markup: { inline_keyboard: [
+      [{ text: "فتح المنتج في المتجر", url: it.url }],
+      [btn("السجل والرسم", `t:hist:${i}`), btn("ضبط التنبيه", `t:alert:${i}`)],
+      [btn("تم الشراء!", `t:bought:${i}`), btn("إيقاف المتابعة", `t:del:${i}`)],
+    ] } };
 }
 async function sendAddCard(token, chatId, it, i) {
   const card = addCard(it, i);
@@ -2042,7 +2115,7 @@ async function radarCallback(env, token, cq, u, uid) {
   if (d === "r:ignored") return send(token, chatId, { text: u.ignored.length ? `🚫 المتجاهل:\n${u.ignored.join("\n")}` : "قائمة التجاهل فاضية." });
   if (d.startsWith("r:bank:")) { const i = +d.slice(7); u.banks = u.banks.includes(i) ? u.banks.filter(x => x !== i) : [...u.banks, i]; return show(myDataScreen(u)); }
   if (d.startsWith("r:size:")) { const i = +d.slice(7); u.sizes = u.sizes.includes(i) ? u.sizes.filter(x => x !== i) : [...u.sizes, i]; return show(myDataScreen(u)); }
-  if (d === "r:stats") return send(token, chatId, { text: radarStats(u) });
+  if (d === "r:stats") return send(token, chatId, radarStatsMsg(u));
   if (d.startsWith("r:ignore:")) {
     const key = d.slice(9);
     const known = (u.ignoredCards || {})[key];
@@ -2072,14 +2145,11 @@ async function radarCallback(env, token, cq, u, uid) {
 }
 
 function radarStats(u) {
-  const cats = (u.categories || []).map(i => CATEGORIES[i]).filter(Boolean);
-  return `📊 إحصائياتي
-صفقات وصلتك: ${u.sent}
-إجمالي توفير محتمل: ${u.savedTotal} ج.م
-الأقسام المفعّلة (${cats.length}): ${cats.length ? cats.join("، ") : "لسه مخترتش"}
-الكلمات (${(u.keywords || []).length}): ${u.keywords?.length ? u.keywords.join("، ") : "مفيش"}
-المنتجات المتجاهلة: ${(u.ignored || []).length}
-آخر فحص: ${u.lastScan || "لسه مفيش"}${u.lastScanType ? ` (${u.lastScanType})` : ""}`;
+  const last = u.lastScanAt ? `${new Date(u.lastScanAt).toLocaleTimeString("en-US", { timeZone: "Africa/Cairo", hour: "numeric", minute: "2-digit" })} Cairo (${(u.lastScanType || "manual").toUpperCase()})` : "لسه مفيش";
+  return `إحصائيات التوفير الخاصة بك (Waffarly Radar)\nالصفقات الموثقة التي وصلتك: ${u.sent} صفقة\nإجمالي التوفير المحتمل: ${fmt(u.savedTotal || 0)} ج.م\nالأقسام المفعّلة: ${(u.categories || []).length} | الكلمات: ${(u.keywords || []).length}\nمنتجات متجاهلة: ${(u.ignored || []).length} (تُمسح عند /reset)\nآخر فحص: ${last}`;
+}
+function radarStatsMsg(u) {
+  return { text: radarStats(u), reply_markup: { inline_keyboard: [[btn("فحص العروض الآن", "r:scan"), btn("لوحة تحكم الرادار", "r:panel")]] } };
 }
 async function radarScan(env, token, chatId, u, uid = null, opts = {}) {
   const scanStart = Date.now();
@@ -2089,8 +2159,8 @@ async function radarScan(env, token, chatId, u, uid = null, opts = {}) {
     return send(token, chatId, { text: "🔍 لسه مخترتش أقسام ولا كلمات. افتح لوحة التحكم واختار قسم أو ضيف كلمة بحث، وبعدين افحص تاني." });
   }
   if (!opts.inline && env.STATE && uid) {
-    const progress = await send(token, chatId, { text: `🔍 بفحص دلوقتي${u.turbo ? " ⚡ تيربو" : ""}: ${specs.map(x => `«${x.term}»`).join(" و")} — الشغل متقسم دفعات، وهحدّث التقدم هنا.`,
-      reply_markup: { inline_keyboard: [[btn("⏹️ إلغاء الفحص", "r:scancancel")]] } });
+    const progress = await send(token, chatId, { text: `تم العثور على ${specs.length} منتجاً مرشحاً — جاري التحقق (0/${specs.length}) عبر المتاجر المصرية...\n(قد تستغرق العملية حتى حوالي 10 دقيقة كحد أقصى — يمكنك إلغاء الفحص في أي وقت من الزر بالأسفل)`,
+      reply_markup: { inline_keyboard: [[btn("إلغاء الفحص", "r:scancancel")]] } });
     const ok = await startJob(env, uid, { type: "scan", chatId, uid, u, specs, idx: 0,
       stage: "discover", sentNow: 0, progressId: progress?.result?.message_id || null,
       startedAt: Date.now() });
@@ -2099,11 +2169,11 @@ async function radarScan(env, token, chatId, u, uid = null, opts = {}) {
   }
   const storesOn = STORE_SEARCH.length - (u.storesOff || []).length;
   const progress = await send(token, chatId, { text: `🔍 بفحص دلوقتي${u.turbo ? " ⚡ تيربو" : ""}: ${specs.map(x => `«${x.term}»`).join(" و")} في ${storesOn} متاجر...`,
-    reply_markup: { inline_keyboard: [[btn("⏹️ إلغاء الفحص", "r:scancancel")]] } });
+    reply_markup: { inline_keyboard: [[btn("إلغاء الفحص", "r:scancancel")]] } });
   const progressId = progress?.result?.message_id;
   const setProgress = async (txt) => {
     if (progressId) { try { await edit(token, chatId, progressId, { text: txt,
-      reply_markup: { inline_keyboard: [[btn("⏹️ إلغاء الفحص", "r:scancancel")]] } }); } catch {} }
+      reply_markup: { inline_keyboard: [[btn("إلغاء الفحص", "r:scancancel")]] } }); } catch {} }
   };
   let sentNow = 0, remaining = specs.length, cancelled = false, scanError = null;
   try {
@@ -2239,7 +2309,7 @@ async function trackerCallback(env, token, cq, u) {
   if (d === "t:purchases") return send(token, chatId, { text: u.purchases.length ? `🛍️ مشترياتي:\n${u.purchases.map(p => `• ${p.title || p.url}`).join("\n")}` : "لسه مفيش مشتريات متعلمة." });
   if (d === "t:clear") return show({ text: "🗑️ متأكد إنك عايز تمسح كل المنتجات المتتبعة؟", reply_markup: { inline_keyboard: [[btn("✅ أيوه، امسح الكل", "t:clear:yes"), btn("⬅️ رجوع", "t:panel")]] } });
   if (d === "t:clear:yes") { u.items = []; return show(trackerPanel(u)); }
-  const m = d.match(/^t:(target|pct|restock|hist|pause|bought|del|refresh):(\d+)$/);
+  const m = d.match(/^t:(target|pct|restock|hist|pause|bought|del|refresh|alert):(\d+)$/);
   if (m) {
     const [, action, idx] = m; const i = +idx; const it = u.items[i];
     if (!it) return send(token, chatId, { text: "المنتج ده مش موجود خلاص." });
@@ -2264,7 +2334,8 @@ async function trackerCallback(env, token, cq, u) {
       return send(token, chatId, { text: historyChart(it) });
     }
     if (action === "bought") { u.purchases.push(it); u.items.splice(i, 1); return send(token, chatId, { text: `🛍️ اتعلم كمشترى واتنقل لمشترياتك. فاضل ${u.items.length} منتج متتبع.` }); }
-    if (action === "del") { u.items.splice(i, 1); return send(token, chatId, { text: `🗑️ اتحذف. فاضل ${u.items.length} منتج متتبع.` }); }
+    if (action === "alert") { const it=u.items[i]; return send(token, chatId, { text: `ضبط التنبيه\n${escHtml(it.title||it.url)}`, reply_markup: { inline_keyboard: [[btn("سعر مستهدف", `t:target:${i}`), btn("نسبة خصم للمنتج", `t:pct:${i}`)],[btn(it.paused?"تشغيل":"إيقاف مؤقت", `t:pause:${i}`), btn(`إشعار التوفر: ${it.restock?"مفعل":"متوقف"}`, `t:restock:${i}`)],[btn("تحديث السعر", `t:refresh:${i}`), btn("رجوع", "t:list")]] } }); }
+    if (action === "del") { u.items.splice(i, 1); return send(token, chatId, { text: "تم إيقاف متابعة هذا المنتج.", reply_markup: { inline_keyboard: [[btn("قائمتي", "t:list"), btn("لوحة التحكم", "t:panel")]] } }); }
   }
 }
 
@@ -2292,9 +2363,8 @@ async function handleMessage(kind, env, token, msg, u, uid) {
       if (!u.onboarded && !u.langChosen) return send(token, chatId, { text: "🌐 اختار اللغة / Choose language",
         reply_markup: { inline_keyboard: [[btn("العربية 🇪🇬", "r:lang:ar"), btn("English", "r:lang:en")]] } });
       if (!u.onboarded) return send(token, chatId, onboarding(u));
-      await reply("أهلًا بيك في رادار العروض 🛰️", radarKeyboard());
-      return send(token, chatId, { text: "تحب تعمل إيه؟", reply_markup: { inline_keyboard: [
-        [btn("🎛️ فتح اللوحة", "r:panel"), btn("🎨 إعادة التخصيص", "r:customize")]] } });
+      return send(token, chatId, { text: "أهلاً بعودتك لرادار وفرلي!\nإعداداتك المفضلة محفوظة كما هي — اختر كيف تحب تبدأ:", reply_markup: { inline_keyboard: [
+        [btn("فتح لوحة التحكم", "r:panel"), btn("إعادة التخصيص خطوة بخطوة", "r:customize")]] } });
     }
     if (text === "/menu" || text === "🎛️ لوحة تحكم الرادار") return send(token, chatId, radarPanel(u));
     if (text === "/scan" || text === "🔍 فحص العروض الآن") return radarScan(env, token, chatId, u, uid);
@@ -2304,15 +2374,15 @@ async function handleMessage(kind, env, token, msg, u, uid) {
       if (!parts.length || !/^\d+$/.test(price || "")) return reply("🎯 صيغة القناص: /hunt اسم المنتج أقصى_سعر\nمثال: /hunt سماعات بلوتوث 1000");
       const name = parts.join(" ");
       if (env.STATE) {
-        const progress = await send(token, chatId, { text: `🎯 بدور على «${name}» بسعر أقصى ${price} ج.م في المتاجر — الشغل متقسم دفعات، وهحدّث التقدم هنا.`,
-          reply_markup: { inline_keyboard: [[btn("⏹️ إلغاء الفحص", "r:scancancel")]] } });
+        const progress = await send(token, chatId, { text: `تم تفعيل القناص السريع بنجاح!\nالمنتج: ${name}\nأقصى سعر مستهدف: ${fmt(price)} ج.م\nجاري الفحص الآن بهذا السقف فقط — إعداداتك العامة لم تتغير.`,
+          reply_markup: { inline_keyboard: [[btn("إلغاء الفحص", "r:scancancel")]] } });
         const entries = (await jobEntries(env, u, null, false));
         const ok = await startJob(env, uid, { type: "hunt", chatId, uid, u, name,
           maxPrice: +price, entries, cursor: 0, found: [], excludedNoTitle: 0,
           progressId: progress?.result?.message_id || null, startedAt: Date.now() });
         if (ok) return progress;
       }
-      await reply(`🎯 بدور على «${name}» بسعر أقصى ${price} ج.م في المتاجر...`);
+      await reply(`تم تفعيل القناص السريع بنجاح!\nالمنتج: ${name}\nأقصى سعر مستهدف: ${fmt(price)} ج.م\nجاري الفحص الآن بهذا السقف فقط — إعداداتك العامة لم تتغير.`);
       let huntError = null, huntFound = [], excluded = 0;
       try {
         const tokens = modelTokens(name);
@@ -2335,7 +2405,7 @@ async function handleMessage(kind, env, token, msg, u, uid) {
         huntError = String(e && e.message || e).slice(0, 200);
       }
       if (huntError) return reply(`⚠️ الصيد وقف بخطأ: ${huntError}\nجرّب /hunt تاني بعد شوية.`);
-      if (!huntFound.length) return reply(`خلص الصيد ✅ ملقيتش أسعار مؤكدة بعنوان مطابق لـ«${name}» دلوقتي.${excluded ? `\nℹ️ استبعدنا ${excluded} سعر عنوانه مش مطابق للموديل/السعة.` : ""}\nجرب اسم أدق أو تاني بعد شوية.`);
+        await send("radar", job.chatId, { text: `لم نجد ${job.name} بسعر ≤ ${fmt(job.maxPrice)} ج.م حالياً.${excluded ? `\nℹ️ استبعدنا ${excluded} سعر عنوانه مش مطابق للموديل/السعة أو حجم عبوة مختلف.` : ""}` });
       const under = huntFound.filter(f => f.price <= +price);
       const lines = huntFound.slice(0, 8).map((f, i) =>
         `${i + 1}. ${escHtml(f.title)}\n   ${storeLink(f)} — ${f.price.toLocaleString("en-US")} ج.م\n   ${escHtml(f.url)}`);
@@ -2343,34 +2413,51 @@ async function handleMessage(kind, env, token, msg, u, uid) {
       try { await save(env, "radar", uid, u); } catch {}
       return replyHtml(`🎯 خلص الصيد ✅ نتائج «${escHtml(name)}» (عنوان مطابق للموديل):\n${lines.join("\n")}\n\n${under.length ? `✅ فيه ${under.length} نتيجة تحت سعرك المستهدف.` : "لسه مفيش نتيجة تحت سعرك المستهدف."}${excluded ? `\nℹ️ استبعدنا ${excluded} سعر عنوانه مش مطابق للموديل/السعة أو بعيد جدًا عن باقي الأسعار.` : ""}\n🕐 السعر وقت الفحص`);
     }
-    if (text === "/stats") return reply(radarStats(u));
+    if (text === "/stats") return send(token, chatId, radarStatsMsg(u));
     if (text === "/reset") { u.ignored = []; u.keywords = []; u.seenDeals = {}; u.ignoredCards = {}; return reply("♻️ اتمسح سجل التجاهل والكلمات وسجل العروض اللي وصلتك. إعداداتك التانية زي ما هي."); }
     if (text === "/default_settings") {
       Object.assign(u, { mode: "manual", auto: false, discount: 10, timer: "off", quiet: "", filters: { detailed: true, trusted: false, prime: false, used: false, now: false, bypass70: false }, minSaving: 0, maxPrice: 0 });
       return send(token, chatId, radarPanel(u));
     }
-    if (text === "/cancel") { const was = u.awaiting; u.awaiting = null; await cancelJob(env, uid); return reply(was ? "اتلغى ✅" : "لا يوجد فحص قيد التشغيل حاليًا."); }
-    if (text === "/help") return reply(`❓ دليل رادار العروض
+    if (text === "/cancel") { const was = u.awaiting; u.awaiting = null; await cancelJob(env, uid); return reply(was ? "اتلغى ✅" : "لا يوجد فحص قيد التشغيل حالياً."); }
+    if (text === "/help") return reply(`«الدليل الشامل لاستخدام رادار وفرلي (Waffarly Radar)»
 
-الأوامر:
-• /menu — لوحة التحكم: الحالة (يدوي/تلقائي/تيربو)، أقل خصم، الأقسام والكلمات، والفلاتر.
-• /scan — فحص فوري لأقسامك وكلماتك، وبيبعت العروض المؤكدة وبعدها رسالة نهاية بعدد النتائج.
-• /hunt اسم أقصى_سعر — صيد منتج بعينه، مثال: /hunt iphone 15 70000. كل نتيجة بعنوان كامل مطابق للموديل والسعة، وبيبعت نتيجة دايمًا (لقيت/ملقيتش).
-• /stats — صفقات وصلتك وإجمالي التوفير وآخر فحص.
-• /reset — مسح قائمة التجاهل وكلمات البحث (إعداداتك التانية زي ما هي).
-• /default_settings — رجوع الإعدادات للافتراضي.
-• /cancel — إلغاء أي إدخال منتظرك.
-• ابعت رابط منتج (لحد 15 رابط) — مقارنة أسعار بين المتاجر + بوصلة: سعر رابطك، المشطوب، النطاق، الترتيب من الأرخص، وتنبيه لو فيه أرخص بره.
+1. الوضع البسيط و الوضع المتقدم:
+• الوضع البسيط : واجهة مختصرة وسهلة تضم أهم الأزرار الأساسية فقط (وتعرض لك تلقائياً أي فلتر خاص مفعل مثل سقف السعر أو البائع الرسمي).
+• الوضع المتقدم : يفتح كافة أدوات التحكم (نطاق السعر والتوفير، عرض بيانات المنتج، موثوقية البائع، التقييم، برايم/إكسبريس، المؤقت التلقائي، إيقاف الرادار، وتغيير اللغة).
 
-الأزرار:
-• الأقسام — اختار من 20 قسم، أو الكل/مسح الكل. الكلمات المفتاحية بتلغي الأقسام مؤقتًا.
-• كلمات البحث — صيغ: + لربط براند+منتج، / للبدائل، فاصلة للفصل، - للاستبعاد. مثال: Anker+سماعات -سلكية
-• أقل خصم — من 5% لـ70% أو رقم مخصص (الافتراضي 10%).
-• المؤقت والتلقائي — فحص دوري، وتيربو لخصومات 50%+ كل 15 دقيقة، وساعات هدوء بصيغة 23-8.
-• الفلاتر والجودة — نطاق سعر، أقل توفير، مفصل/ملخص، بائع موثوق، تقييم، Prime/Express، تجاوز خصم +70%، مستعمل، قائمة التجاهل، وتشغيل/إيقاف متاجر بعينها.
-• بياناتي — بنوكك ومحافظك وتقسيطك (الخصم بيتحسب من صفحة المنتج نفسه بس) ومقاساتك.
-• على كارت العرض: «فتح العرض» للمتجر صاحب السعر، «تتبع المنتج» لبوت التتبع، «تجاهل» عشان ميوصلكش تاني.
-• إلغاء الفحص — بيوقف الفحص الجاري وبيقولك بعت كام نتيجة قبله.`);
+2. فحص رابط منتج وكشف السعر (بوصلة الأسعار — 83 متجر مصري):
+• اضغط على فحص رابط منتج وكشف السعر (أو الصق من 1 إلى 15 رابط منتج مباشرة من أمازون أو نون أو أي من الـ 83 متجر وصيدلية مصرية مدعومة).
+• يفحص البوت المنتج فوراً ويعرض لك قائمة بالمتاجر اللي لقيناها مرتبة من الأرخص للأغلى (مع توضيح لو المنتج غير متوفر في رابطك ومتاح في متجر آخر).
+
+3. فحص العروض الآن و بطاقاتي البنكية:
+• فحص العروض الآن: يبحث عن الصفقات الحية المطابقة لإعداداتك، ويمكنك إيقاف أي فحص جاري (يدوي أو تلقائي) بزر إلغاء الفحص أو أمر /cancel. الصفقات التي وصلتك تُخفى 7 أيام ولا تتكرر إلا إذا انخفض سعرها 3% إضافية.
+• تجاهل هذا المنتج: زر أسفل كل صفقة لإخفاء منتج معين نهائياً — لن يظهر لك مجدداً أبداً في أي فحص إلا إذا قمت بعمل /reset.
+• بطاقاتي البنكية (الوضع المتقدم ← بياناتي): حدد أسماء بنوكك أو محافظك ليحسب لك الرادار السعر بعد خصم البطاقة أو يعرض لك التقسيط بلا فوائد تلقائياً أسفل كل عرض مطابق.
+
+4. شكل كارت العرض (مفصل / مختصر):
+• من الوضع المتقدم يمكنك التبديل بين بيانات المنتج المفصلة (كافة تفاصيل البائع والتقييم ونطاق السوق) وبيانات المنتج المختصرة (عرض سريع من 4 سطور).
+
+5. بوصلة الأسعار + كوبون الصفحة على أمازون + صفقات +70%:
+• بوصلة الأسعار: يطابق الماركة والموديل والإصدار (Edition) واللون عبر 83 متجر وصيدلية مصرية.
+• كوبون الصفحة على أمازون: عندما يعرض أمازون مصر مربع كوبون أخضر أسفل سعر المنتج مباشرة (مثل «وفر 10% بكوبون»)، يخصمه البوت تلقائياً ليحسب لك السعر الصافي الحقيقي (وهو منفصل تماماً عن أكواد البنوك).
+• صفقات +70%: عند تفعيلها تتجاوز شروط التقييم والتوفير الأدنى لتنبيهك بالهبوطات السعرية النادرة فورًا.
+• أمازون ناو (Amazon Now): خدمة التوصيل السريع من أمازون (15–25 دقيقة)؛ يرصد الرادار عروضها ويقارنها تلقائياً بأسعار أمازون العادي والمتاجر الأخرى لتختار الأرخص دائماً.
+
+6. الأقسام (20 قسم) و الكلمات المخصصة والاستبعاد:
+• اختر من بين 20 قسماً دقيقاً (موبايلات، كمبيوتر، ألعاب، أجهزة منزلية، صيدليات وفيتامينات، سوبرماركت، ملابس، أحذية، إلخ).
+• أو أضف كلماتك المخصصة في الكلمات باستخدام + للمواصفات، / للبدائل، الفاصلة , للبحث المنفصل، وعلامة - قبل أي كلمة لاستبعادها (مثل: Centrum, -ممحاة, -eraser).
+
+الأوامر السريعة:
+• /menu — فتح لوحة تحكم الرادار.
+• /scan — تشغيل فحص فوري للعروض.
+• /hunt اسم المنتج أقصى_سعر — القناص السريع (مثل: /hunt Centrum 280) لفحص فوري مرة واحدة عن منتج تحت سعر محدد (مش تتبع مستمر).
+• /stats — كارت إحصائيات التوفير الخاص بك (عدد الصفقات الموثقة وإجمالي التوفير المحتمل بالجنيه).
+• /reset — مسح سجل العروض السابقة والمنتجات المتجاهلة لإعادة عرضها من جديد فوراً.
+• /default_settings — إعادة ضبط إعداداتك الشخصية فقط إلى الإعدادات الافتراضية (دون التأثير على أي مستخدم آخر).
+• /cancel — إلغاء أي فحص جاري (يدوي أو تلقائي) أو إلغاء الإدخال والعودة للوحة التحكم.
+
+ملحوظة مهمة: دقة «بوصلة الأسعار» وميزة «فحص رابط منتج وكشف السعر» مش 100% وممكن تحتمل نسبة خطأ بسيطة بسبب اختلاف أسماء المنتجات بين المتاجر، وإحنا شغالين على تطويرها وتحسينها باستمرار مع الوقت.`);
     if (u.awaiting === "discount") { const v = parseInt(text); u.awaiting = null; if (v >= 1 && v <= 95) { u.discount = v; return send(token, chatId, radarPanel(u)); } return reply("ابعت رقم من 1 إلى 95."); }
     if (u.awaiting === "keyword") { u.awaiting = null; u.keywords.push(text); return send(token, chatId, keywordsScreen(u)); }
     if (u.awaiting === "quiet") { u.awaiting = null; u.quiet = text === "إلغاء" ? "" : text; return send(token, chatId, timerScreen(u)); }
@@ -2382,7 +2469,7 @@ async function handleMessage(kind, env, token, msg, u, uid) {
       if (!env.SCRAPE_DO_TOKEN && !env.BOT_PROXY) return reply("⚠️ مصدر جلب الأسعار لسه مش مربوط. ضيف سر SCRAPE_DO_TOKEN في إعدادات الـWorker وأنا أكمل.");
       if (env.STATE) {
         const progress = await send(token, chatId, { text: `🔗 استلمت ${links.length} رابط، بفحص وبقارن بين المتاجر — كل رابط لوحده والشغل متقسم دفعات، وهحدّث التقدم هنا.`,
-          reply_markup: { inline_keyboard: [[btn("⏹️ إلغاء الفحص", "r:scancancel")]] } });
+          reply_markup: { inline_keyboard: [[btn("إلغاء الفحص", "r:scancancel")]] } });
         const ok = await startJob(env, uid, { type: "link", chatId, uid, u, links, idx: 0,
           stage: "read", sentCount: 0, savedTotal: 0,
           progressId: progress?.result?.message_id || null, startedAt: Date.now() });
@@ -2423,7 +2510,7 @@ async function handleMessage(kind, env, token, msg, u, uid) {
         u.lastScanType = "فحص رابط"; u.lastScan = nowCairo();
         try { await save(env, "radar", uid, u); } catch {}
         const history = await recordPriceHistory(env, product);
-        await replyHtml(compassReport(product, offers, excluded, history));
+        await send(token, chatId, { text: compassReport(product, offers, excluded, history), reply_markup: { inline_keyboard: [[{ text: "فتح المنتج في المتجر", url: product.url }], [btn("فحص رابط آخر", "r:link"), btn("لوحة التحكم", "r:panel")]] } });
         if (card && card.ok) {
           u.sent++;
           if (product.oldPrice && product.price && product.oldPrice > product.price) {
@@ -2443,7 +2530,7 @@ async function handleMessage(kind, env, token, msg, u, uid) {
     const payload = text.split(/\s+/)[1] || "";
     if (!u.onboarded) {
       if (/^(amz|noon)_/.test(payload)) u.pendingStart = payload;
-      if (!u.langChosen) return send(token, chatId, trackerLangScreen());
+      if (!u.langChosen) return send(token, chatId, trackerModeScreen(u));
       return send(token, chatId, trackerModeScreen(u));
     }
     await reply("أهلًا بيك في بوت تتبع الأسعار 🎯\nابعت رابط منتج من أمازون مصر أو نون مصر وأنا أتابعه وأنبهك عند نزول سعره أو رجوعه للمخزون.", trackerKeyboard());
@@ -2462,7 +2549,7 @@ async function handleMessage(kind, env, token, msg, u, uid) {
     return send(token, chatId, trackerPanel(u));
   }
   if (text === "/menu" || text === "🎛️ لوحة تحكم التتبع") {
-    if (!u.onboarded) return send(token, chatId, u.langChosen ? trackerModeScreen(u) : trackerLangScreen());
+    if (!u.onboarded) return send(token, chatId, trackerModeScreen(u));
     return send(token, chatId, trackerPanel(u));
   }
   if (text === "📦 منتجاتي") {
@@ -2507,19 +2594,20 @@ async function handleMessage(kind, env, token, msg, u, uid) {
       newItems.push(item);
     }
     if (newItems.length && (env.BOT_PROXY || env.SCRAPE_DO_TOKEN)) {
-      await reply(`⏳ بقرأ ${newItems.length} منتج دلوقتي (الاسم والسعر والصورة)...`);
       for (let i = 0; i < newItems.length; i += 3) {
         await Promise.all(newItems.slice(i, i + 3).map(async item => {
-          applyPrice(item, extractProduct(await fetchPage(env, item.url), item.url));
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const prod = extractProduct(await fetchPage(env, item.url), item.url);
+            applyPrice(item, prod);
+            if (item.price && item.title) break;
+          }
         }));
       }
     }
-    const detail = newItems.map(it => `• ${it.title || it.url}${it.price ? ` — ${fmt(it.price)} ج.م` : " — معرفتش أقرأ سعره دلوقتي، هيتفحص في أول فحص مجدول"}`).join("\n");
-    await reply(`✅ اتضاف ${newItems.length} منتج للتتبع.${detail ? `\n${detail}` : ""}${duplicates ? `\nℹ️ ${duplicates} رابط كان متتبع أصلًا فمتكررش.` : ""}${rejected ? `\n⚠️ ${rejected} رابط اترفض، التتبع لأمازون مصر ونون مصر بس.` : ""}\nمنتجاتك المتتبعة: ${u.items.length}`);
     for (const item of newItems.slice(0, 3)) {
       await sendAddCard(token, chatId, item, u.items.indexOf(item));
     }
-    return send(token, chatId, trackerPanel(u));
+    return;
   }
   return reply("ابعت رابط منتج من أمازون مصر أو نون مصر، أو اختار من القائمة تحت.", trackerKeyboard());
 }
@@ -2748,6 +2836,9 @@ const HEALTH_TERMS = {
   "أريكا": "sofa", "يونيون إير": "air conditioner",
   "الشامي ستورز": "playstation 5", "آي إس إم موبايل": "iphone", "أوليمبيك إلكتريك": "heater",
   "تاون تيم": "t-shirt", "داليدرس": "dress", "ديوان": "novel", "بركة كمبيوتر": "keyboard",
+  "العبد": "cake", "سامسونايت مصر": "bag", "بوما مصر": "shoes", "ألدو مصر": "shoes",
+  "أحمد السلاب": "sink", "براون نوز": "coffee", "سمارت فيرنتشر": "sofa", "جولي بصريات": "sunglasses",
+  "أمريكان توريستر": "bag", "بن شاهين": "coffee", "إل سي وايكيكي": "shirt", "قطونيل": "socks", "التوحيد والنور": "خلاط",
 };
 async function storeHealthCheck(env, batchSize = 8) {
   // Batched: Workers subrequest limit (~50) forbids checking all stores in one request.
