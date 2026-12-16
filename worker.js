@@ -3,7 +3,7 @@
 // Secrets: RADAR_BOT_TOKEN, TRACKER_BOT_TOKEN, RADAR_WEBHOOK_SECRET,
 // TRACKER_WEBHOOK_SECRET. Bindings: CHANNEL_ID, DATA (KV).
 
-const VERSION = "proxy-0.17.11";
+const VERSION = "proxy-0.17.14";
 
 const CATEGORIES = [
   "📱 موبايلات", "💻 لابتوبات وكمبيوتر", "🎮 ألعاب وفيديو جيم", "📺 تلفزيونات وصوتيات",
@@ -285,11 +285,30 @@ async function compareOne(env, entry, product, query, tokens) {
 }
 async function searchOne(env, entry, spec, tokens) {
   const [store, make] = entry;
-  const page = BLOCKED_STORES.includes(store) ? null : await fetchStorePage(env, entry, spec.term);
+  try {
+    const idx = JSON.parse(await stateGet(env, "idx:" + store) || "[]");
+    const hit = idx.filter(r => r.price && huntTitleMatches(r.name, spec.term)).sort((a, b) => a.price - b.price)[0];
+    if (hit) return { store, price: hit.price, url: hit.link, title: hit.name };
+  } catch {}
+  const CATQ = { "موبايلات": "smartphone", "كمبيوتر": "laptop", "ألعاب": "playstation", "أجهزة منزلية": "washing machine", "صيدليات وفيتامينات": "vitamin", "سوبرماركت": "coffee", "ملابس": "t-shirt", "أحذية": "shoes" };
+  const qterm = CATQ[spec.term] || spec.term;
+  const page = BLOCKED_STORES.includes(store) ? null : await fetchStorePage(env, entry, qterm);
   // Only a real product (title + product-page link + price) counts; a bare
   // first price on a search page (e.g. 115 EGP for «موبايلات») is dropped.
-  const cands = extractHuntCandidates(page, make(spec.term), spec.term)
+  let cands = extractHuntCandidates(page, make(qterm), qterm)
     .filter(c => c.title && c.url && c.price > 0 && c.url !== make(spec.term) && !/\/search|route=product\/search|[?&](q|search|searchText)=/i.test(c.url))
+    .sort((a, b) => a.price - b.price);
+  if (!cands.length) {
+    try {
+      const origin = new URL(make(spec.term)).origin;
+      const sj = await fetchPage(env, `${origin}/search/suggest.json?q=${encodeURIComponent(spec.term)}&resources[type]=product&resources[limit]=10`, { attempts: 1, timeout: 8000, noFallback: true });
+      const prods = JSON.parse(sj || "{}")?.resources?.results?.products || [];
+      cands = prods.filter(x => x.title && x.price)
+        .map(x => ({ title: x.title, price: parseFloat(String(x.price).replace(/[^0-9.]/g, "")), url: origin + x.url }))
+        .filter(x => x.price > 0 && huntTitleMatches(x.title, spec.term));
+    } catch {}
+  }
+  cands = cands.filter(c => c.title && c.url && c.price > 0 && c.url !== make(spec.term) && !/\/search|route=product\/search|[?&](q|search|searchText)=/i.test(c.url))
     .sort((a, b) => a.price - b.price);
   return cands.length ? { store, price: cands[0].price, url: cands[0].url, title: cands[0].title } : null;
 }
@@ -325,7 +344,8 @@ async function cancelJob(env, uid) {
   } catch {}
 }
 function jobProgress(job, txt) {
-  if (!job.progressId) return Promise.resolve();
+  if (!job.progressId || job.lastProgress === txt) return Promise.resolve();
+  job.lastProgress = txt;
   return edit("radar", job.chatId, job.progressId, { text: txt,
     reply_markup: { inline_keyboard: [[btn("إلغاء الفحص", "r:scancancel")]] } }).catch(() => {});
 }
@@ -1106,7 +1126,7 @@ function extractProduct(html, url) {
     express, prime, used, condition, inStock, outOfStock: outExplicit && !price, url, store: storeOf(url) };
 }
 
-const AR_SYN = {"باور":"power","بانك":"bank","انكر":"anker","أنكر":"anker","سماعات":"earbuds","سماعة":"headphones","موبايل":"phone","هاتف":"phone","شاحن":"charger","كابل":"cable","ساعة":"watch","لابتوب":"laptop","تلفزيون":"tv","ثلاجة":"refrigerator","غسالة":"washing","مكيف":"air","تكييف":"air","فيتامين":"vitamin","قهوة":"coffee","عطر":"perfume","حذاء":"shoes","كوتشي":"shoes"};
+const AR_SYN = {"باور":"power","بانك":"bank","انكر":"anker","أنكر":"anker","سماعات":"earbuds","سماعة":"headphones","موبايل":"phone","هاتف":"phone","شاحن":"charger","كابل":"cable","ساعة":"watch","لابتوب":"laptop","تلفزيون":"tv","ثلاجة":"refrigerator","غسالة":"washing","مكيف":"air","تكييف":"air","فيتامين":"vitamin","قهوة":"coffee","عطر":"perfume","حذاء":"shoes","كوتشي":"shoes","بلوتوث":"bluetooth","لاسلكي":"wireless","مللي":"mah","أمبير":"mah","امبير":"mah"};
 function modelTokens(title) {
   const seen = new Set();
   const out = [];
@@ -3053,6 +3073,27 @@ export default {
           priceCandidates: page ? [...page.matchAll(/(?:EGP|ج\.م)\s*([\d,]{3,})/g)].map(m => m[1]).slice(0, 15) : [],
           title: titleM ? titleM[1].trim() : null, pageBytes: page ? page.length : 0 });
       }
+      if (body.indexStore) { try {
+        const entry = STORE_SEARCH.find(e => e[0] === body.indexStore);
+        if (!entry) return json({ ok: false, error: "unknown store" });
+        const origin = new URL(entry[1]("x")).origin;
+        const rows = [];
+        for (let page = 1; page <= 1; page++) {
+          const txt = await fetchPage(env, `${origin}/products.json?limit=50&page=${page}`, { attempts: 1, timeout: 12000, noFallback: true });
+          let prods = [];
+          try { prods = JSON.parse(txt || "{}").products || []; } catch {}
+          if (!prods.length) break;
+          for (const pr of prods) {
+            const v = (pr.variants || []).find(x => x.available) || (pr.variants || [])[0];
+            if (!v || !pr.title) continue;
+            rows.push({ store: entry[0], name: pr.title, price: parseFloat(v.price) || null,
+              link: `${origin}/products/${pr.handle}`, category: pr.product_type || "", last_updated: new Date().toISOString() });
+          }
+          if (prods.length < 250) break;
+        }
+        await statePut(env, "idx:" + entry[0], JSON.stringify(rows.slice(0, 1000)));
+        return json({ ok: true, version: VERSION, store: entry[0], rows: Math.min(rows.length, 1000) });
+      } catch (e) { return json({ ok: false, error: String(e && e.message || e).slice(0, 200) }); } }
       if (body.healthStore) {
         const entry = STORE_SEARCH.find(e => e[0] === body.healthStore);
         if (!entry) return json({ ok: false, error: "unknown store" });
