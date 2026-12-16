@@ -3,7 +3,7 @@
 // Secrets: RADAR_BOT_TOKEN, TRACKER_BOT_TOKEN, RADAR_WEBHOOK_SECRET,
 // TRACKER_WEBHOOK_SECRET. Bindings: CHANNEL_ID, DATA (KV).
 
-const VERSION = "proxy-0.17.7";
+const VERSION = "proxy-0.17.10";
 
 const CATEGORIES = [
   "📱 موبايلات", "💻 لابتوبات وكمبيوتر", "🎮 ألعاب وفيديو جيم", "📺 تلفزيونات وصوتيات",
@@ -152,7 +152,7 @@ function radarPanel(u) {
   const ar = u.lang === "ar";
   const last = u.lastScanAt ? `${new Date(u.lastScanAt).toLocaleTimeString("en-US", { timeZone: "Africa/Cairo", hour: "numeric", minute: "2-digit" })} القاهرة (${u.lastScanType === "auto" ? "فحص تلقائي" : "فحص يدوي"}) (${u.lastScanMatched || 0} عرض مطابق)` : "لسه مفيش";
   const text = ar
-    ? `رادار وفرلي للعروض الحقيقية\n\nالحالة: ${u.auto ? "إشعارات تلقائية مفعلة" : "فحص يدوي فقط (بدون إشعارات تلقائية)"}\nآخر فحص: ${last}\nأقل خصم: -${u.discount}%\nالأقسام: ${u.categories.length}\nالكلمات: ${u.keywords.length ? u.keywords.join("، ") : "بدون كلمات مخصصة"}\nفلاتر مفعلة: ${u.minRating ? u.minRating + "+" : "3.5+"}\n${u.auto ? "الوضع الحالي تلقائي — الإشعارات التلقائية شغالة." : "الوضع الحالي يدوي — لتفعيل الإشعارات التلقائية اضغط تشغيل التلقائي."}\nتوضيح: عند إضافة كلمات بحث مخصصة، يبحث البوت بها فقط ويلغي الأقسام مؤقتاً لحين مسحها.`
+    ? `رادار وفرلي للعروض الحقيقية\n\nالحالة: ${u.auto ? "إشعارات تلقائية مفعلة" : "فحص يدوي فقط (بدون إشعارات تلقائية)"}\nآخر فحص: ${last}\nأقل خصم: -${u.discount}% • الأقسام: ${u.categories.length}\nالكلمات: ${u.keywords.length ? u.keywords.join("، ") : "بدون كلمات مخصصة"}\nفلاتر مفعلة: ${u.minRating ? u.minRating + "+" : "3.5+"}\n${u.auto ? "الوضع الحالي تلقائي — الإشعارات التلقائية شغالة." : "الوضع الحالي يدوي — لتفعيل الإشعارات التلقائية اضغط تشغيل التلقائي."}\nتوضيح: عند إضافة كلمات بحث مخصصة، يبحث البوت بها فقط ويلغي الأقسام مؤقتاً لحين مسحها.`
     : `Waffarly Radar\nMode: ${u.auto ? "Automatic" : "Manual"}\nMin discount: -${u.discount}% • Categories: ${u.categories.length}\nKeywords: ${u.keywords.length}`;
   const kb = [
     [btn(ar ? "فحص الآن" : "Scan now", "r:scan"), btn(ar ? "فحص رابط" : "Check link", "r:link")],
@@ -205,7 +205,7 @@ function filtersScreen(u) {
     text: `🧹 الفلاتر والجودة\nأقل توفير: ${u.minSaving || "بدون حد"} ج.م\nأقصى سعر: ${u.maxPrice || "بدون حد"} ج.م\nأقل تقييم: ${u.minRating ? u.minRating + " ⭐" : "بدون حد"}\nالمتاجر الشغالة: ${storesOn} من ${STORE_SEARCH.length}\nالمنتجات المتجاهلة: ${u.ignored.length}`,
     reply_markup: { inline_keyboard: [
       ...line("بائع موثوق فقط", "trusted"), ...line("Prime / Express فقط", "prime"),
-      ...line("إظهار المستعمل وResale", "used"), ...line("المتوفر فقط", "instock"),
+      ...line("المتوفر فقط", "instock"),
       ...line("تجاوز الفلاتر لعروض +70%", "bypass70"),
       [btn(`⭐ أقل تقييم: ${u.minRating || "بدون حد"}`, "r:rating"), btn(`🏪 المتاجر (${storesOn}/${STORE_SEARCH.length})`, "r:stores")],
       [btn("💰 أقل توفير", "r:minsaving"), btn("💸 أقصى سعر", "r:maxprice")],
@@ -286,9 +286,12 @@ async function compareOne(env, entry, product, query, tokens) {
 async function searchOne(env, entry, spec, tokens) {
   const [store, make] = entry;
   const page = BLOCKED_STORES.includes(store) ? null : await fetchStorePage(env, entry, spec.term);
-  const price = searchPrice(page, tokens.length ? tokens : [spec.term.toLowerCase()], spec.exclude)
-    || await blockedStorePrice(env, store, spec.term, tokens);
-  return price ? { store, price, url: make(spec.term) } : null;
+  // Only a real product (title + product-page link + price) counts; a bare
+  // first price on a search page (e.g. 115 EGP for «موبايلات») is dropped.
+  const cands = extractHuntCandidates(page, make(spec.term), spec.term)
+    .filter(c => c.title && c.url && c.price > 0 && c.url !== make(spec.term) && !/\/search|route=product\/search|[?&](q|search|searchText)=/i.test(c.url))
+    .sort((a, b) => a.price - b.price);
+  return cands.length ? { store, price: cands[0].price, url: cands[0].url, title: cands[0].title } : null;
 }
 async function jobBatch(names, cursor, fn) {
   const slice = names.slice(cursor, cursor + JOB_BATCH);
@@ -528,7 +531,7 @@ async function runJobStep(env, io) {
       } else if (job.u.maxPrice && prices[0].price > job.u.maxPrice) {
         await send("radar", job.chatId, { text: `🔍 «${spec.term}»: أرخص سعر لقيناه ${fmt(prices[0].price)} ج.م في ${prices[0].store}، وده فوق أقصى سعر حددته (${fmt(job.u.maxPrice)} ج.م).` });
       } else {
-        const lines = prices.map((f, i) => `${i + 1}. ${storeLink(f)} — ${fmt(f.price)} ج.م`);
+        const lines = prices.map((f, i) => `${i + 1}. ${storeLink(f)} — ${fmt(f.price)} ج.م${f.title ? ` — ${escHtml(f.title.slice(0, 80))}` : ""}`);
         const r = await send("radar", job.chatId, {
           text: `🛰️ أرخص سعر لقيناه لـ«${escHtml(spec.term)}»: ${fmt(prices[0].price)} ج.م في ${storeLink(prices[0])}\n\nالأسعار اللي لقيناها:\n${lines.join("\n")}\n\nالسعر وقت الفحص — ممكن يختلف في المتجر حسب حسابك وموقعك.`,
           reply_markup: { inline_keyboard: [[{ text: "🛒 فتح نتائج الأرخص", url: prices[0].url }]] },
@@ -682,7 +685,7 @@ const STORE_SEARCH = [
   ["بركة كمبيوتر", q => `https://barakacomputer.net/?s=${encodeURIComponent(q)}&post_type=product`],
   ["العبد", q => `https://elabdfoods.com/search?q=${encodeURIComponent(q)}`],
   ["سامسونايت مصر", q => `https://samsonite.com.eg/search?q=${encodeURIComponent(q)}`],
-  ["بوما مصر", q => `https://eg.puma.com/search?q=${encodeURIComponent(q)}`],
+  ["بوما مصر", q => `https://eg.puma.com/en-eg/search?q=${encodeURIComponent(q)}&section_id=template--28688232284462__main`],
   ["ألدو مصر", q => `https://aldoshoes.com.eg/search?q=${encodeURIComponent(q)}`],
   ["أحمد السلاب", q => `https://www.ahmedelsallab.com/catalogsearch/result/?q=${encodeURIComponent(q)}`],
   ["براون نوز", q => `https://brownnosecoffee.com/search?q=${encodeURIComponent(q)}`],
@@ -1513,12 +1516,15 @@ function storeLink(o) {
   const url = o.url || storeHome(o.store);
   return url ? `<a href="${escHtml(url)}">${escHtml(o.store)}</a>` : escHtml(o.store);
 }
+function sellerType(product) {
+  return /^(amazon\.eg|amazon|noon|جوميا|jumia)$/i.test(product.seller || "") ? "رسمي" : "بائع مستقل";
+}
 function compassReport(product, offers, excluded = 0, history = null) {
   const titleLink = product.url ? `<a href="${escHtml(product.url)}">${escHtml(product.title)}</a>` : escHtml(product.title);
   if (!offers.length) {
-    return `تقرير بوصلة الأسعار — فحص وكشف سعر المنتج\n${titleLink} | البائع ${escHtml(product.seller || product.store || "")}\nالفحص فشل — مصدر الأسعار مش متاح حاليًا، جرّب بعد شوية`;
+    return `تقرير بوصلة الأسعار — فحص وكشف سعر المنتج\n${titleLink} | البائع ${sellerType(product)}\nالفحص فشل — مصدر الأسعار مش متاح حاليًا، جرّب بعد شوية`;
   }
-  const lines = [`تقرير بوصلة الأسعار — فحص وكشف سعر المنتج`, `${titleLink} | البائع ${escHtml(product.seller || product.store || "")}`];
+  const lines = [`تقرير بوصلة الأسعار — فحص وكشف سعر المنتج`, `${titleLink} | البائع ${sellerType(product)}`];
   const cheaper = product.price ? offers.filter(o => !o.submitted && o.price < product.price) : [];
   const others = offers.filter(o => !o.submitted);
   if (product.price && !cheaper.length && others.length) {
@@ -1589,9 +1595,7 @@ function dealCaption(product, offers = [], opts = {}) {
   }
   if (!detailed) return lines.join("\n");
   const platformSeller = /^(amazon\.eg|amazon|noon|جوميا|jumia)$/i.test(product.seller || "");
-  const sellerHtml = platformSeller
-    ? `<a href="${escHtml(product.url)}">${escHtml(product.seller)}</a>`
-    : "بائع مستقل";
+  const sellerHtml = platformSeller ? "رسمي" : "بائع مستقل";
   const meta = [
     product.rating ? `${product.rating}${product.reviewCount ? ` (${fmt(product.reviewCount)})` : ""} • ${sellerHtml}` : sellerHtml,
     product.express ? "🚀 نون إكسبريس" : product.prime ? "🚀 Prime" : "",
@@ -2745,10 +2749,10 @@ async function scheduledRadar(env, onlyUid = null) {
         const seen = (u.seenDeals || {})[dealKey];
         const fresh = !seen || Date.now() - seen.at > 7 * 86400000 || cheapest.price <= seen.price * 0.97;
         if (fresh) {
-          const lines = found.map((f, i) => `${i + 1}. ${f.store}: ${fmt(f.price)} ج.م`);
+          const lines = found.map((f, i) => `${i + 1}. ${storeLink(f)}: ${fmt(f.price)} ج.م${f.title ? ` — ${escHtml(f.title.slice(0, 80))}` : ""}`);
           const r = await tg(env.BOT_PROXY ? "radar" : env.RADAR_BOT_TOKEN, "sendMessage", {
             chat_id: uid,
-            text: `🛰️ فحص تلقائي\nأرخص سعر لقيناه لـ«${spec.term}»: ${fmt(cheapest.price)} ج.م في ${cheapest.store}\n\nالأسعار اللي لقيناها:\n${lines.join("\n")}\n\nالسعر وقت الفحص — ممكن يختلف في المتجر حسب حسابك وموقعك.`,
+            text: `🛰️ فحص تلقائي\nأرخص سعر لقيناه لـ«${escHtml(spec.term)}»: ${fmt(cheapest.price)} ج.م في ${storeLink(cheapest)}\n\nالأسعار اللي لقيناها:\n${lines.join("\n")}\n\nالسعر وقت الفحص — ممكن يختلف في المتجر حسب حسابك وموقعك.`,
             reply_markup: { inline_keyboard: [[{ text: "🛒 فتح نتائج الأرخص", url: cheapest.url }]] },
           });
           if (r && r.ok) {
