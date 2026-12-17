@@ -3,7 +3,7 @@
 // Secrets: RADAR_BOT_TOKEN, TRACKER_BOT_TOKEN, RADAR_WEBHOOK_SECRET,
 // TRACKER_WEBHOOK_SECRET. Bindings: CHANNEL_ID, DATA (KV).
 
-const VERSION = "proxy-0.17.14";
+const VERSION = "proxy-0.17.16";
 
 const CATEGORIES = [
   "📱 موبايلات", "💻 لابتوبات وكمبيوتر", "🎮 ألعاب وفيديو جيم", "📺 تلفزيونات وصوتيات",
@@ -27,7 +27,7 @@ async function tg(token, method, payload) {
     CAPTURE.push({ bot: token, method, payload });
     return { ok: true, result: { message_id: ++CAPTURE_SEQ } };
   }
-  if (PROXY) {
+  if (PROXY && !String(token).includes(":")) {
     const r = await PROXY.fetch("https://proxy/telegram", {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ bot: token, method, payload }),
@@ -513,6 +513,7 @@ async function runJobStep(env, io) {
       if (job.stage === "discover") {
         await jobProgress(job, `تم العثور على ${(job.entries || job.specs || []).length} منتج مرشح — جاري التحقق (${job.cursor || 0}/${(job.entries || job.specs || []).length}) عبر المتاجر المصرية...\n(قد تستغرق العملية حتى حوالي 10 دقيقة كحد أقصى — يمكنك إلغاء الفحص في أي وقت من الزر بالأسفل)`);
         const found = await discoverDeal(env, job.u, spec);
+        console.log("scan discover", spec.term, found.status, found.reason || "");
         if (found.status === "deal") {
           const { product, offers, excluded, asin } = found;
           const ignoreKey = hashKey(product.url + "|" + product.title);
@@ -548,7 +549,8 @@ async function runJobStep(env, io) {
       if (job.cursor < job.entries.length) { job.lockUntil = 0; await io.save(job); await io.schedule(); return { done: false }; }
       const prices = job.prices.sort((a, b) => a.price - b.price);
       if (!prices.length) {
-        await send("radar", job.chatId, { text: `🔍 «${spec.term}»: الفحص فشل — مصدر الأسعار مش متاح حاليًا، جرّب بعد شوية` });
+        console.log("scan fallback empty", spec.term, "stores", job.entries.length);
+        await send("radar", job.chatId, { text: `🔍 «${spec.term}»: لفّيت على ${job.entries.length} متجر وملقيتش منتج مطابق بعنوان وسعر مؤكد في الفحص ده.` });
       } else if (job.u.maxPrice && prices[0].price > job.u.maxPrice) {
         await send("radar", job.chatId, { text: `🔍 «${spec.term}»: أرخص سعر لقيناه ${fmt(prices[0].price)} ج.م في ${prices[0].store}، وده فوق أقصى سعر حددته (${fmt(job.u.maxPrice)} ج.م).` });
       } else {
@@ -1949,10 +1951,10 @@ function applyPrice(it, p) {
 }
 function trackerDeepLink(url) {
   const amz = String(url || "").match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})/i);
-  if (amz) return `https://t.me/Safa_Tracker_bot?start=amz_${amz[1].toUpperCase()}`;
+  if (amz) return `https://t.me/Tracker_safaqatak_bot?start=amz_${amz[1].toUpperCase()}`;
   const noon = String(url || "").match(/noon\.com\/[^?#]*\/([A-Z]{1,3}\d{6,}[A-Z]?)\/p\//i);
-  if (noon) return `https://t.me/Safa_Tracker_bot?start=noon_${noon[1].toUpperCase()}`;
-  return "https://t.me/Safa_Tracker_bot";
+  if (noon) return `https://t.me/Tracker_safaqatak_bot?start=noon_${noon[1].toUpperCase()}`;
+  return "https://t.me/Tracker_safaqatak_bot";
 }
 
 
@@ -2643,11 +2645,11 @@ async function handleMessage(kind, env, token, msg, u, uid) {
   return reply("ابعت رابط منتج من أمازون مصر أو نون مصر، أو اختار من القائمة تحت.", trackerKeyboard());
 }
 
-async function processUpdate(kind, env, update) {
+async function processUpdate(kind, env, update, tokenOverride) {
   subreqReset(44); // budget is per-invocation; isolate globals persist across requests
   PROXY = env.BOT_PROXY || null;
   AMAZON_TAG = env.AMAZON_TAG || null;
-  const token = env.BOT_PROXY ? kind : (kind === "radar" ? env.RADAR_BOT_TOKEN : env.TRACKER_BOT_TOKEN);
+  const token = tokenOverride || (env.BOT_PROXY ? kind : (kind === "radar" ? env.RADAR_BOT_TOKEN : env.TRACKER_BOT_TOKEN));
   if (update.callback_query) {
     const cq = update.callback_query;
     const uid = cq.from.id;
@@ -2668,11 +2670,11 @@ async function processUpdate(kind, env, update) {
   }
   return null;
 }
-async function handleTelegram(kind, request, env, ctx) {
+async function handleTelegram(kind, request, env, ctx, tokenOverride) {
   const expected = kind === "radar" ? env.RADAR_WEBHOOK_SECRET : env.TRACKER_WEBHOOK_SECRET;
   if (!expected || request.headers.get("x-telegram-bot-api-secret-token") !== expected) return json({ ok: false }, 401);
   const update = await request.json().catch(() => null);
-  if (update) ctx.waitUntil(processUpdate(kind, env, update).catch(() => {}));
+  if (update) ctx.waitUntil(processUpdate(kind, env, update, tokenOverride).catch(() => {}));
   return json({ ok: true });
 }
 
@@ -2942,7 +2944,7 @@ export default {
         radarConfigured: Boolean(env.RADAR_BOT_TOKEN || st.radar), trackerConfigured: Boolean(env.TRACKER_BOT_TOKEN || st.tracker),
         channelConfigured: Boolean(env.CHANNEL_ID), dataConfigured: Boolean(env.DATA),
         scrapeConfigured: Boolean(env.SCRAPE_DO_TOKEN || st.scrape), proxyConfigured: Boolean(env.BOT_PROXY),
-        radarWebhookConfigured: Boolean(env.RADAR_WEBHOOK_SECRET), trackerWebhookConfigured: Boolean(env.TRACKER_WEBHOOK_SECRET), stateConfigured: Boolean(env.STATE) });
+        radarWebhookConfigured: Boolean(env.RADAR_WEBHOOK_SECRET), trackerWebhookConfigured: Boolean(env.TRACKER_WEBHOOK_SECRET), stateConfigured: Boolean(env.STATE), newRadarConfigured: Boolean(env.NEW_RADAR_BOT_TOKEN), newTrackerConfigured: Boolean(env.NEW_TRACKER_BOT_TOKEN) });
     }
     if (request.method === "GET" && url.pathname === "/card.png") {
       const num = (v, max) => Math.min(max, Math.max(0, Math.round(Number(v) || 0)));
@@ -3162,6 +3164,8 @@ export default {
     }
     if (request.method === "POST" && url.pathname === "/telegram/radar") return handleTelegram("radar", request, env, ctx);
     if (request.method === "POST" && url.pathname === "/telegram/tracker") return handleTelegram("tracker", request, env, ctx);
+    if (request.method === "POST" && url.pathname === "/telegram/radar2") return handleTelegram("radar", request, env, ctx, env.NEW_RADAR_BOT_TOKEN);
+    if (request.method === "POST" && url.pathname === "/telegram/tracker2") return handleTelegram("tracker", request, env, ctx, env.NEW_TRACKER_BOT_TOKEN);
     return json({ ok: false, error: "not_found" }, 404);
   },
   async scheduled(_event, env, ctx) {
